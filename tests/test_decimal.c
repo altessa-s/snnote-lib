@@ -137,6 +137,14 @@ int main(void) {
     SN_CHECK(sn_double(text, &fast) && sn_test_double_fallback(text, &slow) &&
                  !memcmp(&fast, &slow, sizeof fast),
              "nondefault rounding uses exact fallback");
+    const char* overflow[] = {"1.7976931348623159e308", "-1.8e308", "2e308"};
+    for (size_t i = 0; i < sizeof overflow / sizeof *overflow; i++) {
+      double value;
+      SN_CHECK(
+          sn_double((sn_string){overflow[i], strlen(overflow[i])}, &value) &&
+              value == (overflow[i][0] == '-' ? -INFINITY : INFINITY),
+          "nearest-even overflow under downward rounding: %s", overflow[i]);
+    }
     (void)fesetround(original_rounding);
   }
   decimal_values_are_locale_independent();

@@ -50,7 +50,32 @@ static void rle(void) {
            "PNG not decoded");
 }
 
+static void final_held_run(void) {
+  const uint8_t extra[] = {0x61, 0, 0x62, 0x80};
+  sn_bitmap bitmap = {.encoding = SN_ENCODING_RATTA_RLE,
+                      .bytes = {extra, sizeof extra}};
+  uint8_t* codes = nullptr;
+  size_t count = 0;
+
+  SN_CHECK(sn_bitmap_codes(&bitmap, 1, 1, &codes, &count, nullptr) ==
+               SN_ERR_MALFORMED,
+           "final run after a full bitmap");
+  sn_codes_free(codes);
+
+  /* Only the older 1024-pixel block leaves room for the held run. */
+  const uint8_t legacy[] = {0x61, 0xff, 0x62, 0xf7};
+  bitmap.bytes = (sn_bytes){legacy, sizeof legacy};
+  codes = nullptr;
+  SN_CHECK(
+      sn_bitmap_codes(&bitmap, 16384, 1, &codes, &count, nullptr) == SN_OK &&
+          count == 16384 && codes[1023] == 0x61 && codes[1024] == 0x62 &&
+          codes[count - 1] == 0x62,
+      "legacy block and final run both contribute pixels");
+  sn_codes_free(codes);
+}
+
 int main(void) {
   rle();
+  final_held_run();
   return sn_test_report("rle");
 }

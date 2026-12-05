@@ -9,6 +9,12 @@ static void lz4(void) {
   sn_arena arena = {0};
   sn_bytes out;
   const uint8_t literal[] = {0x30, 'a', 'b', 'c'};
+  const uint8_t empty[] = {0};
+  SN_CHECK(
+      sn_lz4(&arena, (sn_bytes){empty, sizeof empty}, 0, &out) && out.size == 0,
+      "empty literal sequence");
+  SN_CHECK(!sn_lz4(&arena, (sn_bytes){literal, sizeof literal}, 0, &out),
+           "literal data cannot expand to zero bytes");
   SN_CHECK(sn_lz4(&arena, (sn_bytes){literal, sizeof literal}, 3, &out) &&
                !memcmp(out.data, "abc", 3),
            "literal");

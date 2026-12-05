@@ -23,6 +23,10 @@ int main(void) {
   expect_error(&file, 0, SN_ERR_UNSUPPORTED_FORMAT, "signature", 0);
   file.data[16] = 'x';
   expect_error(&file, file.size, SN_ERR_UNSUPPORTED_FORMAT, "version", 16);
+  file.data[16] = '+';
+  expect_error(&file, file.size, SN_ERR_UNSUPPORTED_FORMAT, "version", 16);
+  file.data[16] = '-';
+  expect_error(&file, file.size, SN_ERR_UNSUPPORTED_FORMAT, "version", 16);
   file = notebook(nullptr);
   expect_error(&file, 24, SN_ERR_UNEXPECTED_EOF, "footer address", 24);
   u32at(&file, file.size - 4, UINT32_MAX);

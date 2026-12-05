@@ -66,6 +66,34 @@ static buffer blank(size_t total) {
   }
   return file_buffer;
 }
+
+static void page_machine_zero(void) {
+  buffer file = begin();
+  size_t header = tags(&file, "<APPLY_EQUIPMENT:N5>");
+  size_t page = tags(&file, "<PAGEMACHINETYPE:0>");
+  char footer[96];
+  snprintf(footer, sizeof footer, "<FILE_FEATURE:%zu><PAGE1:%zu>", header,
+           page);
+  finish(&file, footer);
+  sn_notebook* notebook_value = parse(&file);
+  SN_CHECK(notebook_value && notebook_value->sheet.width == 1920 &&
+               notebook_value->page_count == 1 &&
+               notebook_value->pages[0].size.width == 1404 &&
+               notebook_value->pages[0].size.height == 1872,
+           "A5 machine code overrides the N5 notebook sheet");
+  sn_notebook_free(notebook_value);
+}
+
+static void absent_annotations(void) {
+  buffer file = begin();
+  tags(&file, "<APPLY_EQUIPMENT:N6>");
+  finish(&file, "<TITLE_00010001:0><KEYWORD_00010001:none><LINKO_0001:>");
+  sn_notebook* notebook_value = parse(&file);
+  SN_CHECK(notebook_value && !notebook_value->title_count &&
+               !notebook_value->keyword_count && !notebook_value->link_count,
+           "absent annotation blocks produce no model entries");
+  sn_notebook_free(notebook_value);
+}
 static void engine(void) {
   buffer file_buffer = begin();
   size_t header_address = tags(&file_buffer, "<APPLY_EQUIPMENT:Unknown>");
@@ -190,6 +218,8 @@ static void orientation_codes(void) {
 }
 
 int main(void) {
+  page_machine_zero();
+  absent_annotations();
   container();
   orientation_codes();
   engine();
