@@ -141,6 +141,7 @@ The document under a `.mark` file is not included in that file. Vector strokes a
 | `include/snnote/` | Public model, parsing, rasters, logging and umbrella header |
 | `src/sn_internal.h` | Shared internal declarations |
 | `src/sn_support.c`, `src/sn_bytes.c` | Arena, UTF-8, scalar reads and blocks |
+| `src/sn_decimal.c` | Locale-independent decimal parsing |
 | `src/sn_metadata.c`, `src/sn_json.c`, `src/sn_base64.c` | Metadata and structured text |
 | `src/sn_lz4.c`, `src/sn_rle.c`, `src/sn_raster.c` | Decoders and raster operations |
 | `src/sn_model.c`, `src/sn_strokes.c`, `src/sn_annotations.c`, `src/sn_parser.c` | Notebook assembly and interpretation |
@@ -171,6 +172,6 @@ Supernote is a trademark of Ratta Software. This project is not affiliated with,
 
 MIT — see [LICENSE](LICENSE). Copyright information is in [COPYRIGHT](COPYRIGHT).
 
-Until 1.0, ABI stability is limited to a minor version; shared library compatibility uses major.minor for 0.x releases.
+From 1.0, ABI and shared-library compatibility follow the major version.
 
 An outline declaration exceeding the entire parse budget rejects its stroke and increments the skipped-stroke count.

@@ -69,7 +69,7 @@ gives it only by naming the device.
 | `N5`, `A5X2` | Manta (A5X2) | 1920 × 2560 |
 
 Devices are also numbered: A5 0, A6 1, A6X 2, A5X 3, Nomad 4, Manta 5. A page made on another device than the notebook's names it
-in its own `PAGEMACHINETYPE`, by number or by name, and keeps that device's sheet.
+in its own `PAGEMACHINETYPE`, by number or by name, and keeps that device's sheet. There `0` names the A5 (1404 × 1872), not "not set".
 
 An RLE stream carries no dimensions but does carry a pixel count, so the sheet of an unknown device — or of a page whose bitmap does
 not cover the notebook's sheet — can be measured: the known sheet the stream covers exactly is the one. Inference uses only the ordinary `0x4000` block length, never the blank-template fallback.
@@ -88,7 +88,7 @@ The page block:
 | `PAGEID` | the page's identity, which links point at |
 | `LAYERSEQ` | the stack, top first, e.g. `LAYER1,MAINLAYER,BGLAYER`; a hidden layer is left out of it, though its block and bitmap stay |
 | `MAINLAYER`, `LAYER1`–`LAYER3`, `BGLAYER` | the layers' blocks |
-| `LAYERINFO` | the layer table — JSON with the `"#` sequence standing for `":` (hashes elsewhere remain literal), or the JSON in base64 |
+| `LAYERINFO` | the layer table — JSON with the `"#` sequence standing for `":` (hashes elsewhere remain literal), or standard JSON in base64 (UTF-8, UTF-16 or UTF-32) |
 | `TOTALPATH` | the stroke log (§6) |
 | `RECOGNTEXT` | the recognised text (§9) |
 | `RECOGNFILE` | a ZIP of the recognition engine's working files |
