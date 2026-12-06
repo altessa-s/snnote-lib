@@ -38,6 +38,19 @@ static void json(void) {
   SN_CHECK(page.layer_info_count == 1 && !page.layer_info[0].is_visible &&
                sn_equal(page.layer_info[0].name, "ink#hash"),
            "escaped layer table");
+  const char* names[] = {"[{\"name\":\"#first\\\"#second\"}]",
+                         "[{\"name\"#\"#first\\\"#second\"}]"};
+  for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+    page = (sn_page){0};
+    sn_layer_table(&arena, (sn_string){names[i], strlen(names[i])}, &page);
+    SN_CHECK(page.layer_info_count == 1 &&
+                 sn_equal(page.layer_info[0].name, "#first\"#second"),
+             "literal hashes in layer name %zu", i);
+  }
+  const uint8_t hash_object[] = "{\"name\"#\"layer\"}";
+  SN_CHECK(
+      !sn_json_read(&arena, (sn_bytes){hash_object, sizeof hash_object - 1}),
+      "hash separators are specific to layer metadata");
   page = (sn_page){0};
   table = "[{\"layerId\":\"1\"}]";
   sn_layer_table(&arena, (sn_string){table, strlen(table)}, &page);
@@ -45,7 +58,42 @@ static void json(void) {
   sn_arena_free(&arena);
 }
 
+static void wide_layer_table(void) {
+  /* Base64 of [{"name":"café"}] in UTF-16LE with a byte-order mark. */
+  const char table[] = "//5bAHsAIgBuAGEAbQBlACIAOgAiAGMAYQBmAOkAIgB9AF0A";
+  sn_arena arena = {0};
+  sn_page page = {0};
+
+  sn_layer_table(&arena, (sn_string){table, sizeof table - 1}, &page);
+  SN_CHECK(page.layer_info_count == 1 &&
+               sn_equal(page.layer_info[0].name, "caf\xc3\xa9"),
+           "wide layer table preserves its non-ASCII name");
+  sn_arena_free(&arena);
+}
+
+static void unicode_strings(void) {
+  const uint8_t escapes[] = "\"A\\u00a2\\u20ac\\ud83d\\ude00\"";
+  const uint8_t utf16[] = {0xff, 0xfe, '"',  0,    'A', 0,    0xa2, 0,
+                           0xac, 0x20, 0x3d, 0xd8, 0,   0xde, '"',  0};
+  const uint8_t utf32[] = {0, 0,   0xfe, 0xff, 0, 0,    0, '"', 0,    0,
+                           0, 'A', 0,    0,    0, 0xa2, 0, 0,   0x20, 0xac,
+                           0, 1,   0xf6, 0,    0, 0,    0, '"'};
+  const sn_bytes inputs[] = {{escapes, sizeof escapes - 1},
+                             {utf16, sizeof utf16},
+                             {utf32, sizeof utf32}};
+  sn_arena arena = {0};
+  for (size_t i = 0; i < sizeof inputs / sizeof *inputs; i++) {
+    sn_json* value = sn_json_read(&arena, inputs[i]);
+    SN_CHECK(value && sn_equal(value->string,
+                               "A\xc2\xa2\xe2\x82\xac\xf0\x9f\x98\x80"),
+             "identical UTF-8 from JSON escapes and wide strings %zu", i);
+  }
+  sn_arena_free(&arena);
+}
+
 int main(void) {
   json();
+  wide_layer_table();
+  unicode_strings();
   return sn_test_report("json");
 }
