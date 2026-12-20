@@ -6,6 +6,8 @@
 #include "sn_internal.h"
 #include "sn_test.h"
 
+/* Checks recovery from container faults: truncated file, bad footer address,
+ * skipped page and resaved title. */
 static void container(void) {
   buffer file_buffer = notebook(nullptr);
   sn_notebook* sentinel = (sn_notebook*)(uintptr_t)1;
@@ -27,6 +29,7 @@ static void container(void) {
            header_address, old, new_page);
   finish(&file_buffer, text);
   sn_notebook* notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->page_count == 1 &&
                  notebook_value->skipped_pages == 1 &&
@@ -34,6 +37,7 @@ static void container(void) {
              "last page and skipped page");
     sn_notebook_free(notebook_value);
   }
+
   file_buffer = begin();
   header_address = tags(&file_buffer, "<APPLY_EQUIPMENT:N6>");
   size_t tag_text =
@@ -44,6 +48,7 @@ static void container(void) {
            header_address, tag_text, t2);
   finish(&file_buffer, text);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->title_count == 1 &&
                  notebook_value->titles[0].style == 1201000,
@@ -51,22 +56,29 @@ static void container(void) {
     sn_notebook_free(notebook_value);
   }
 }
+/* Builds a buffer of RLE data that decodes to the given number of blank pixels.
+ */
 static buffer blank(size_t total) {
   buffer file_buffer = {0};
+
   while (total >= 16384) {
     const uint8_t run[] = {0x62, 255};
     append(&file_buffer, run, 2);
     total -= 16384;
   }
+
   while (total) {
     size_t notebook_value = total > 128 ? 128 : total;
     uint8_t run[] = {0x62, (uint8_t)(notebook_value - 1)};
     append(&file_buffer, run, 2);
     total -= notebook_value;
   }
+
   return file_buffer;
 }
 
+/* Checks that a page machine code of zero selects the A5 sheet size over the N5
+ * notebook sheet. */
 static void page_machine_zero(void) {
   buffer file = begin();
   size_t header = tags(&file, "<APPLY_EQUIPMENT:N5>");
@@ -84,6 +96,8 @@ static void page_machine_zero(void) {
   sn_notebook_free(notebook_value);
 }
 
+/* Checks that title, keyword and link keys with no block produce no annotation
+ * entries. */
 static void absent_annotations(void) {
   buffer file = begin();
   tags(&file, "<APPLY_EQUIPMENT:N6>");
@@ -94,6 +108,8 @@ static void absent_annotations(void) {
            "absent annotation blocks produce no model entries");
   sn_notebook_free(notebook_value);
 }
+/* Checks recovery inside one page: unknown equipment, typed cover, JPEG
+ * bitmaps, text boxes and truncated contours. */
 static void engine(void) {
   buffer file_buffer = begin();
   size_t header_address = tags(&file_buffer, "<APPLY_EQUIPMENT:Unknown>");
@@ -109,12 +125,14 @@ static void engine(void) {
            header_address, page_address);
   finish(&file_buffer, tag_text);
   sn_notebook* notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->equipment == SN_EQUIPMENT_OTHER &&
                  notebook_value->sheet.width == 1920,
              "unknown equipment measured");
     sn_notebook_free(notebook_value);
   }
+
   file_buffer = begin();
   header_address = tags(&file_buffer, "<APPLY_EQUIPMENT:N6>");
   bitmap = block(&file_buffer, pixels.data, pixels.size);
@@ -131,6 +149,7 @@ static void engine(void) {
            page_address, p2);
   finish(&file_buffer, tag_text);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->pages[0].size.width == 1920 &&
                  notebook_value->pages[1].size.width == 2560 &&
@@ -138,6 +157,7 @@ static void engine(void) {
              "page measured and named sheets");
     sn_notebook_free(notebook_value);
   }
+
   file_buffer = begin();
   header_address = tags(&file_buffer, "<APPLY_EQUIPMENT:N6>");
   const uint8_t jpeg[] = {255, 216, 255, 0};
@@ -146,6 +166,7 @@ static void engine(void) {
            header_address, cover);
   finish(&file_buffer, tag_text);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->cover_type == 2 && notebook_value->cover &&
                  notebook_value->cover->encoding == SN_ENCODING_JPEG,
@@ -156,16 +177,20 @@ static void engine(void) {
              "JPEG handed over");
     sn_notebook_free(notebook_value);
   }
+
   buffer log = {0};
   u32(&log, 4);
   uint32_t styles[] = {0, 5000000, 25000000, 24000001};
+
   for (size_t i = 0; i < 4; i++) {
     buffer record_buffer = record((int)i + 1, styles[i]);
     u32(&log, (uint32_t)record_buffer.size);
     append(&log, record_buffer.data, record_buffer.size);
   }
+
   file_buffer = notebook(&log);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     const sn_page* page = notebook_value->pages;
     SN_CHECK(page->drawn_stroke_count == 1 && page->text_box_count == 1 &&
@@ -173,6 +198,7 @@ static void engine(void) {
              "text boxes listed not drawn");
     sn_notebook_free(notebook_value);
   }
+
   /* A truncated contour loses only the outline, not the centreline. */
   buffer record_buffer = record(1, 0);
   record_buffer.size = 326;
@@ -183,6 +209,7 @@ static void engine(void) {
   append(&log, record_buffer.data, record_buffer.size);
   file_buffer = notebook(&log);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->pages[0].stroke_count == 1, "outline recovery");
     sn_notebook_free(notebook_value);
@@ -197,6 +224,7 @@ static void orientation_codes(void) {
                           "<ORIENTATION:1180>",
                           "<ORIENTATION:1090>",
                           "<ORIENTATION:1270>"};
+
   for (size_t index = 0; index < sizeof values / sizeof *values; index++) {
     buffer file = begin();
     size_t header = tags(&file, "<APPLY_EQUIPMENT:N6>");
@@ -206,6 +234,7 @@ static void orientation_codes(void) {
              page);
     finish(&file, footer);
     sn_notebook* parsed = parse(&file);
+
     if (parsed) {
       SN_CHECK(
           parsed->page_count == 1 && parsed->pages[0].orientation ==
@@ -217,6 +246,7 @@ static void orientation_codes(void) {
   }
 }
 
+/* Runs the recovery tests. */
 int main(void) {
   page_machine_zero();
   absent_annotations();

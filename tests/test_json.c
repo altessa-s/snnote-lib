@@ -5,6 +5,8 @@
 #include "sn_internal.h"
 #include "sn_test.h"
 
+/* Checks the JSON reader on valid input, surrogate pairs, malformed documents,
+ * wide encodings, trailing commas and nesting depth. */
 static void json(void) {
   sn_arena arena = {0};
   const char* yes =
@@ -15,10 +17,12 @@ static void json(void) {
            "surrogate pair");
   const char* no[] = {"[1,,]",        "{\"x\":01}", "{\"x\":1.}", "\"\\ud800\"",
                       "[true false]", "{} garbage", "[NaN]"};
+
   for (size_t i = 0; i < sizeof no / sizeof *no; i++)
     SN_CHECK(
         !sn_json_read(&arena, (sn_bytes){(const uint8_t*)no[i], strlen(no[i])}),
         "invalid JSON %zu", i);
+
   const uint8_t wide[] = {'{', 0, '}', 0};
   SN_CHECK(sn_json_read(&arena, (sn_bytes){wide, sizeof wide}) != nullptr,
            "wide Unicode JSON");
@@ -40,6 +44,7 @@ static void json(void) {
            "escaped layer table");
   const char* names[] = {"[{\"name\":\"#first\\\"#second\"}]",
                          "[{\"name\"#\"#first\\\"#second\"}]"};
+
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
     page = (sn_page){0};
     sn_layer_table(&arena, (sn_string){names[i], strlen(names[i])}, &page);
@@ -47,6 +52,7 @@ static void json(void) {
                  sn_equal(page.layer_info[0].name, "#first\"#second"),
              "literal hashes in layer name %zu", i);
   }
+
   const uint8_t hash_object[] = "{\"name\"#\"layer\"}";
   SN_CHECK(
       !sn_json_read(&arena, (sn_bytes){hash_object, sizeof hash_object - 1}),
@@ -58,6 +64,8 @@ static void json(void) {
   sn_arena_free(&arena);
 }
 
+/* Checks that a UTF-16 layer table with a byte-order mark keeps its non-ASCII
+ * layer name. */
 static void wide_layer_table(void) {
   /* Base64 of [{"name":"café"}] in UTF-16LE with a byte-order mark. */
   const char table[] = "//5bAHsAIgBuAGEAbQBlACIAOgAiAGMAYQBmAOkAIgB9AF0A";
@@ -71,6 +79,8 @@ static void wide_layer_table(void) {
   sn_arena_free(&arena);
 }
 
+/* Checks that JSON escapes, UTF-16 and UTF-32 inputs decode to the same UTF-8
+ * string. */
 static void unicode_strings(void) {
   const uint8_t escapes[] = "\"A\\u00a2\\u20ac\\ud83d\\ude00\"";
   const uint8_t utf16[] = {0xff, 0xfe, '"',  0,    'A', 0,    0xa2, 0,
@@ -82,15 +92,18 @@ static void unicode_strings(void) {
                              {utf16, sizeof utf16},
                              {utf32, sizeof utf32}};
   sn_arena arena = {0};
+
   for (size_t i = 0; i < sizeof inputs / sizeof *inputs; i++) {
     sn_json* value = sn_json_read(&arena, inputs[i]);
     SN_CHECK(value && sn_equal(value->string,
                                "A\xc2\xa2\xe2\x82\xac\xf0\x9f\x98\x80"),
              "identical UTF-8 from JSON escapes and wide strings %zu", i);
   }
+
   sn_arena_free(&arena);
 }
 
+/* Runs the JSON tests. */
 int main(void) {
   json();
   wide_layer_table();

@@ -4,35 +4,49 @@
 
 #include "sn_internal.h"
 #include "sn_test.h"
+/* Counts of messages and error messages seen by sink. */
 static int lines, errors;
+/* Log sink that checks its context, rejects messages carrying content and
+ * counts lines. */
 static void sink(sn_log_level level, const char* message, void* context) {
   SN_CHECK(context == &lines, "context pair");
   SN_CHECK(!strstr(message, "private"), "no content");
   lines++;
+
   if (level == SN_LOG_ERROR) errors++;
 }
+/* Per-context message counts for pair_sink. */
 static int pair_lines[2];
+/* Log sink that checks the whole line arrives and counts it against its
+ * context. */
 static void pair_sink(sn_log_level level, const char* message, void* context) {
   (void)level;
   SN_CHECK(strcmp(message, "binding reuse") == 0, "whole line delivered");
   SN_CHECK(context == &pair_lines[0] || context == &pair_lines[1],
            "retained context");
+
   if (context == &pair_lines[0] || context == &pair_lines[1])
     (*(int*)context)++;
 }
+/* Second sink function used to pair a different callback with the same context.
+ */
 static void other_sink(sn_log_level level, const char* message, void* context) {
   SN_CHECK(context == &pair_lines[0], "distinct callback paired with context");
   pair_sink(level, message, context);
 }
+/* Checks that reinstalling a callback and context pair reuses its binding and
+ * that distinct pairs get distinct bindings. */
 static void binding_reuse(void) {
   size_t before = sn_test_log_allocations();
   sn_log_install(pair_sink, &pair_lines[0]);
   SN_CHECK(sn_test_log_allocations() == before + 1, "first pair allocates");
+
   for (size_t iteration = 0; iteration < 100000; iteration++) {
     sn_log_silence();
     sn_log_install(pair_sink, &pair_lines[0]);
     sn_log_writef(SN_LOG_DEBUG, "binding reuse");
   }
+
   SN_CHECK(sn_test_log_allocations() == before + 1,
            "100000 reinstalls allocate nothing");
   SN_CHECK(pair_lines[0] == 100000, "every reinstall delivers a line");
@@ -53,12 +67,16 @@ static void binding_reuse(void) {
   SN_CHECK(!sn_log_wanted() && sn_test_log_allocations() == before + 3,
            "null install silences without allocation");
 }
+/* Log sink that compares each message with the expected text passed as its
+ * context. */
 static void formatted_sink(sn_log_level level, const char* message,
                            void* context) {
   (void)level;
   SN_CHECK(strcmp(message, context) == 0,
            "formatted diagnostic delivered whole");
 }
+/* Checks that formatted diagnostics are delivered whole, including lines longer
+ * than a typical format buffer. */
 static void formatted_lines(void) {
   static char expected[1024];
   memset(expected, 'x', sizeof expected - 1);
@@ -69,6 +87,8 @@ static void formatted_lines(void) {
   sn_log_silence();
 }
 
+/* Checks that parse losses are logged without content and that silencing stops
+ * output, then runs the binding and format tests. */
 int main(void) {
   sn_log_silence();
   SN_CHECK(!sn_log_wanted(), "silent");

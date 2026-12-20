@@ -5,6 +5,7 @@
 #include "sn_internal.h"
 #include "sn_test.h"
 
+/* Checks RLE decoding of short runs, held runs and run splitting. */
 static void rle(void) {
   uint8_t out[20000];
   const uint8_t short_run[] = {0x61, 2, 0x62, 0};
@@ -15,8 +16,10 @@ static void rle(void) {
   const uint8_t held[] = {0x61, 0x80, 0x61, 2};
   SN_CHECK(sn_rle((sn_bytes){held, 4}, 131, 0x4000, out) == SN_RLE_COMPLETE,
            "held combines");
+
   for (size_t index = 0; index < 131; index++)
     SN_CHECK(out[index] == 0x61, "held pixel %zu", index);
+
   const uint8_t split[] = {0x61, 0x80, 0x62, 2};
   SN_CHECK(sn_rle((sn_bytes){split, 4}, 131, 0x4000, out) == SN_RLE_COMPLETE &&
                out[128] == 0x62,
@@ -50,6 +53,8 @@ static void rle(void) {
            "PNG not decoded");
 }
 
+/* Checks that a final held run after a full bitmap is rejected and that the
+ * legacy 1024-pixel block leaves room for it. */
 static void final_held_run(void) {
   const uint8_t extra[] = {0x61, 0, 0x62, 0x80};
   sn_bitmap bitmap = {.encoding = SN_ENCODING_RATTA_RLE,
@@ -74,6 +79,7 @@ static void final_held_run(void) {
   sn_codes_free(codes);
 }
 
+/* Runs the RLE tests. */
 int main(void) {
   rle();
   final_held_run();

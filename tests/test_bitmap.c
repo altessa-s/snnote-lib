@@ -6,6 +6,8 @@
 #include "sn_internal.h"
 #include "sn_test.h"
 
+/* Checks source-over compositing and flattening of rasters against hand-
+ * computed values. */
 static void raster(void) {
   const uint8_t above_gray[] = {0, 100, 90}, above_alpha[] = {128, 255, 0},
                 below_gray[] = {255, 0, 33}, below_alpha[] = {255, 0, 100};
@@ -49,6 +51,7 @@ static void bitmap_palette_and_failure_ownership(void) {
       "coverage failure preserves caller output and identifies the bitmap");
 }
 
+/* Runs the bitmap tests. */
 int main(void) {
   raster();
   bitmap_palette_and_failure_ownership();

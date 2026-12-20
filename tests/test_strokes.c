@@ -4,6 +4,9 @@
 
 #include "sn_fixture.h"
 
+/* Checks stroke log parsing: a bad record is stepped over, truncated and
+ * oversized logs are handled, coordinates and pressure decode, and compressed
+ * logs work. */
 static void records(void) {
   buffer log = log_records(3);
   buffer record_buffer = record(1, 0);
@@ -21,6 +24,7 @@ static void records(void) {
   append(&log, record_buffer.data, record_buffer.size);
   buffer file_buffer = notebook(&log);
   sn_notebook* notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->pages[0].stroke_count == 2 &&
                  notebook_value->pages[0].skipped_strokes == 1,
@@ -28,29 +32,35 @@ static void records(void) {
     SN_CHECK(notebook_value->pages[0].strokes[1].id == 3, "next record");
     sn_notebook_free(notebook_value);
   }
+
   log = log_records(2);
   u32at(&log, 0, 5);
   file_buffer = notebook(&log);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->pages[0].stroke_count == 2 &&
                  notebook_value->pages[0].skipped_strokes == 3,
              "truncated log");
     sn_notebook_free(notebook_value);
   }
+
   log = log_records(1);
   u32at(&log, 8 + 212, UINT32_MAX);
   file_buffer = notebook(&log);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->pages[0].stroke_count == 0 &&
                  notebook_value->pages[0].skipped_strokes == 1,
              "huge point count");
     sn_notebook_free(notebook_value);
   }
+
   log = log_records(1);
   file_buffer = notebook(&log);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     const sn_stroke* stroke_value = notebook_value->pages[0].strokes;
     SN_CHECK(stroke_value->points[0].position.x ==
@@ -63,16 +73,19 @@ static void records(void) {
         "pressure and tail");
     sn_notebook_free(notebook_value);
   }
+
   /* A literal-only raw LZ4 block exercises the compressed envelope without
    * bringing a compressor into the test dependencies. */
   log = log_records(5);
   buffer packed = {0};
   append(&packed, "\xf0", 1);
   size_t literal = log.size - 4 - 15;
+
   while (literal >= 255) {
     append(&packed, "\xff", 1);
     literal -= 255;
   }
+
   uint8_t last = (uint8_t)literal;
   append(&packed, &last, 1);
   append(&packed, log.data + 4, log.size - 4);
@@ -84,15 +97,18 @@ static void records(void) {
   append(&compressed, packed.data, packed.size);
   file_buffer = notebook(&compressed);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->pages[0].stroke_count == 5 &&
                  !notebook_value->pages[0].skipped_strokes,
              "compressed records");
     sn_notebook_free(notebook_value);
   }
+
   u32at(&compressed, 8, INT32_MAX);
   file_buffer = notebook(&compressed);
   notebook_value = parse(&file_buffer);
+
   if (notebook_value) {
     SN_CHECK(notebook_value->pages[0].skipped_strokes == 1 &&
                  !notebook_value->pages[0].stroke_count,
@@ -106,6 +122,7 @@ static void records(void) {
 static void tail_layouts_and_zero_ranges(void) {
   const size_t strides[] = {20, 16, 16};
   const size_t prefixes[] = {4, 8, 4};
+
   for (size_t layout = 0; layout < 3; layout++) {
     buffer stroke = record(7, 0);
     stroke.size = 326;
@@ -127,6 +144,7 @@ static void tail_layouts_and_zero_ranges(void) {
     append(&log, stroke.data, stroke.size);
     buffer file = notebook(&log);
     sn_notebook* parsed = parse(&file);
+
     if (parsed && parsed->pages[0].stroke_count) {
       const sn_stroke* result = parsed->pages[0].strokes;
       SN_CHECK(result->has_style && result->style == 1000254,
@@ -138,9 +156,11 @@ static void tail_layouts_and_zero_ranges(void) {
                    result->page_number == 1 && result->role_raw == 5000,
                "record header fields retain their offsets");
     } else
+
       SN_CHECK(false, "stroke retained");
     sn_notebook_free(parsed);
   }
+
   buffer stroke = record(8, 0);
   u32at(&stroke, 132, 0);
   buffer log = {0};
@@ -149,14 +169,17 @@ static void tail_layouts_and_zero_ranges(void) {
   append(&log, stroke.data, stroke.size);
   buffer file = notebook(&log);
   sn_notebook* parsed = parse(&file);
+
   if (parsed && parsed->pages[0].stroke_count) {
     const sn_point point = parsed->pages[0].strokes[0].points[0].position;
     SN_CHECK(point.x == 1404 - 1000 / (15819.0 / 1872),
              "zero x range reuses nonzero y scale");
   }
+
   sn_notebook_free(parsed);
 }
 
+/* Runs the stroke tests. */
 int main(void) {
   records();
   tail_layouts_and_zero_ranges();

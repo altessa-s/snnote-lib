@@ -18,6 +18,8 @@ static void expect_error(const buffer* file, size_t size, sn_status expected,
   SN_CHECK(error.value == value, "numeric location");
 }
 
+/* Checks the diagnostic and output behavior of whole-file parse errors at each
+ * stage of a malformed notebook. */
 int main(void) {
   buffer file = notebook(nullptr);
   expect_error(&file, 0, SN_ERR_UNSUPPORTED_FORMAT, "signature", 0);
