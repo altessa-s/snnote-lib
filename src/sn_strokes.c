@@ -128,26 +128,19 @@ static void read_attributes(sn_arena* arena, sn_reader tail_reader,
         (len == 4 && !sn_work_memcmp(bytes.data, "none", 4)))
       return;
 
-    size_t count = 1;
-
-    for (size_t index = 0; sn_work(1), (index < len); index++)
-      if (bytes.data[index] == ',') count++;
-
+    sn_string list = {(const char*)bytes.data, len}, part;
+    size_t count = sn_split_count(list, ',');
     sn_string* fields = sn_alloc(arena, count, sizeof *fields);
 
     if (!fields) return;
 
-    size_t start_field = 0;
+    while (sn_split_next(&list, ',', &part)) {
+      sn_bytes raw = {(const uint8_t*)part.data, part.length}, decoded;
 
-    for (size_t index = 0; sn_work(1), (index <= len); index++)
-      if (index == len || bytes.data[index] == ',') {
-        sn_bytes raw = {bytes.data + start_field, index - start_field}, decoded;
+      if (sn_base64(arena, raw, false, &decoded)) raw = decoded;
 
-        if (sn_base64(arena, raw, false, &decoded)) raw = decoded;
-
-        fields[stroke->attribute_count++] = sn_text(arena, raw.data, raw.size);
-        start_field = index + 1;
-      }
+      fields[stroke->attribute_count++] = sn_text(arena, raw.data, raw.size);
+    }
 
     stroke->attributes = fields;
     return;

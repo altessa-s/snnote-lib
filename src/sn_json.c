@@ -83,6 +83,73 @@ static size_t write_utf8(uint8_t* out, uint32_t scalar) {
   return written;
 }
 
+/* Decode the escape after a backslash into buf at *written: a \u escape,
+ * joined with its low surrogate when it opens a pair, or one of the
+ * single-character escapes. An unknown escape marks the parser bad and
+ * returns true; a broken surrogate pair marks it bad and returns false so the
+ * string scan stops at once. */
+static bool read_escape(parser* parser_state, size_t end, uint8_t* buf,
+                        size_t* written) {
+  uint8_t character = parser_state->bytes.data[parser_state->pos++];
+
+  if (character != 'u') {
+    switch (character) {
+      case '"':
+      case '\\':
+      case '/':
+        buf[(*written)++] = character;
+        break;
+      case 'b':
+        buf[(*written)++] = 8;
+        break;
+      case 'f':
+        buf[(*written)++] = 12;
+        break;
+      case 'n':
+        buf[(*written)++] = 10;
+        break;
+      case 'r':
+        buf[(*written)++] = 13;
+        break;
+      case 't':
+        buf[(*written)++] = 9;
+        break;
+      default:
+        parser_state->bad = true;
+        break;
+    }
+
+    return true;
+  }
+
+  unsigned scalar = read_hex_quad(parser_state);
+
+  if (scalar >= 0xd800 && scalar <= 0xdbff) {
+    if (parser_state->pos > end - 1 || end - 1 - parser_state->pos < 2 ||
+        parser_state->bytes.data[parser_state->pos] != '\\' ||
+        parser_state->bytes.data[parser_state->pos + 1] != 'u') {
+      parser_state->bad = true;
+      return false;
+    }
+
+    parser_state->pos += 2;
+    unsigned low_surrogate = read_hex_quad(parser_state);
+
+    if (low_surrogate < 0xdc00 || low_surrogate > 0xdfff) {
+      parser_state->bad = true;
+      return false;
+    }
+
+    scalar = 0x10000 + ((scalar - 0xd800) << 10) + (low_surrogate - 0xdc00);
+  } else if (scalar >= 0xdc00 && scalar <= 0xdfff) {
+    parser_state->bad = true;
+    return false;
+  }
+
+  *written += write_utf8(buf + *written, scalar);
+  return true;
+}
+
 /* Decode escapes and surrogate pairs, then require valid UTF-8. Escapes cannot
  * expand beyond the reserved source-byte extent. */
 static sn_string read_json_string(parser* parser_state) {
@@ -133,61 +200,7 @@ static sn_string read_json_string(parser* parser_state) {
       break;
     }
 
-    character = parser_state->bytes.data[parser_state->pos++];
-
-    if (character == 'u') {
-      unsigned scalar = read_hex_quad(parser_state);
-
-      if (scalar >= 0xd800 && scalar <= 0xdbff) {
-        if (parser_state->pos > end - 1 || end - 1 - parser_state->pos < 2 ||
-            parser_state->bytes.data[parser_state->pos] != '\\' ||
-            parser_state->bytes.data[parser_state->pos + 1] != 'u') {
-          parser_state->bad = true;
-          break;
-        }
-
-        parser_state->pos += 2;
-        unsigned low_surrogate = read_hex_quad(parser_state);
-
-        if (low_surrogate < 0xdc00 || low_surrogate > 0xdfff) {
-          parser_state->bad = true;
-          break;
-        }
-
-        scalar = 0x10000 + ((scalar - 0xd800) << 10) + (low_surrogate - 0xdc00);
-      } else if (scalar >= 0xdc00 && scalar <= 0xdfff) {
-        parser_state->bad = true;
-        break;
-      }
-
-      written += write_utf8(buf + written, scalar);
-    } else {
-      switch (character) {
-        case '"':
-        case '\\':
-        case '/':
-          buf[written++] = character;
-          break;
-        case 'b':
-          buf[written++] = 8;
-          break;
-        case 'f':
-          buf[written++] = 12;
-          break;
-        case 'n':
-          buf[written++] = 10;
-          break;
-        case 'r':
-          buf[written++] = 13;
-          break;
-        case 't':
-          buf[written++] = 9;
-          break;
-        default:
-          parser_state->bad = true;
-          break;
-      }
-    }
+    if (!read_escape(parser_state, end, buf, &written)) break;
   }
 
   parser_state->pos = end;
@@ -198,6 +211,194 @@ static sn_string read_json_string(parser* parser_state) {
     parser_state->bad = true;
 
   return result;
+}
+
+/* Forward declaration; containers read their members through it. */
+static sn_json* read_json_value(parser* parser_state, size_t depth);
+
+/* Read the members of an array or object whose opening bracket is at the
+ * current position into node. Object keys may be followed by a hash instead
+ * of a colon in layer tables, and a trailing comma is accepted. */
+static void read_container(parser* parser_state, sn_json* node,
+                           uint8_t character, size_t depth) {
+  if (depth == SN_JSON_MAX_DEPTH) {
+    parser_state->bad = true;
+    return;
+  }
+
+  node->kind = character == '[' ? SN_JARRAY : SN_JOBJECT;
+  uint8_t close = character == '[' ? ']' : '}';
+  parser_state->pos++;
+  skip_space(parser_state);
+  sn_json** tail = &node->child;
+
+  if (parser_state->pos < parser_state->bytes.size &&
+      parser_state->bytes.data[parser_state->pos] == close) {
+    parser_state->pos++;
+    return;
+  }
+
+  while (sn_work_on(parser_state->meter, 1), (!parser_state->bad)) {
+    sn_string key = {0};
+
+    if (character == '{') {
+      skip_space(parser_state);
+
+      if (parser_state->pos == parser_state->bytes.size ||
+          parser_state->bytes.data[parser_state->pos] != '"') {
+        parser_state->bad = true;
+        break;
+      }
+
+      key = read_json_string(parser_state);
+
+      /* Firmware can put a hash directly after a layer-table key. */
+      if (parser_state->layer_separators &&
+          parser_state->pos < parser_state->bytes.size &&
+          parser_state->bytes.data[parser_state->pos] == '#') {
+        parser_state->pos++;
+      } else {
+        skip_space(parser_state);
+
+        if (parser_state->pos == parser_state->bytes.size ||
+            parser_state->bytes.data[parser_state->pos++] != ':') {
+          parser_state->bad = true;
+          break;
+        }
+      }
+    }
+
+    sn_json* child = read_json_value(parser_state, depth + 1);
+
+    if (!child) break;
+
+    child->key = key;
+    child->order = node->count;
+    *tail = child;
+    tail = &child->next;
+    node->count++;
+    skip_space(parser_state);
+
+    if (parser_state->pos == parser_state->bytes.size) {
+      parser_state->bad = true;
+      break;
+    }
+
+    uint8_t next = parser_state->bytes.data[parser_state->pos++];
+
+    if (next == close) break;
+
+    if (next != ',') {
+      parser_state->bad = true;
+      break;
+    }
+
+    skip_space(parser_state);
+
+    if (parser_state->pos < parser_state->bytes.size &&
+        parser_state->bytes.data[parser_state->pos] == close) {
+      parser_state->pos++;
+      break;
+    }
+  }
+}
+
+/* Read true, false or null into node when character starts one of them.
+ * Returns false, consuming nothing, for any other character; a misspelt
+ * literal marks the parser bad. */
+static bool read_literal(parser* parser_state, sn_json* node,
+                         uint8_t character) {
+  const char* literal = character == 't'   ? "true"
+                        : character == 'f' ? "false"
+                        : character == 'n' ? "null"
+                                           : nullptr;
+
+  if (!literal) return false;
+
+  size_t written = strlen(literal);
+
+  if (written > parser_state->bytes.size - parser_state->pos ||
+      sn_work_memcmp(parser_state->bytes.data + parser_state->pos, literal,
+                     written))
+    parser_state->bad = true;
+  else
+    parser_state->pos += written;
+
+  node->kind = character == 'n' ? SN_JNULL : SN_JBOOL;
+  node->boolean = character == 't';
+  return true;
+}
+
+/* Advance past a run of decimal digits and return how many there were. */
+static size_t scan_digits(parser* parser_state) {
+  size_t begin = parser_state->pos;
+
+  while (sn_work_on(parser_state->meter, 1),
+         (parser_state->pos < parser_state->bytes.size &&
+          parser_state->bytes.data[parser_state->pos] >= '0' &&
+          parser_state->bytes.data[parser_state->pos] <= '9'))
+    parser_state->pos++;
+
+  return parser_state->pos - begin;
+}
+
+/* Read a JSON number into node, keeping its spelling so integer fields can be
+ * read exactly. A leading zero, a missing fraction or exponent digit, or a
+ * missing integer part marks the parser bad. */
+static void read_number(parser* parser_state, sn_json* node,
+                        uint8_t character) {
+  size_t start = parser_state->pos;
+
+  if (character == '-') parser_state->pos++;
+
+  if (parser_state->pos == parser_state->bytes.size) {
+    parser_state->bad = true;
+    return;
+  }
+
+  character = parser_state->bytes.data[parser_state->pos];
+
+  if (character == '0')
+    parser_state->pos++;
+  else if (character >= '1' && character <= '9') {
+    parser_state->pos++;
+    (void)scan_digits(parser_state);
+  } else {
+    parser_state->bad = true;
+    return;
+  }
+
+  if (parser_state->pos < parser_state->bytes.size &&
+      parser_state->bytes.data[parser_state->pos] == '.') {
+    parser_state->pos++;
+
+    if (!scan_digits(parser_state)) parser_state->bad = true;
+  }
+
+  if (parser_state->pos < parser_state->bytes.size &&
+      (parser_state->bytes.data[parser_state->pos] == 'e' ||
+       parser_state->bytes.data[parser_state->pos] == 'E')) {
+    parser_state->pos++;
+
+    if (parser_state->pos < parser_state->bytes.size &&
+        (parser_state->bytes.data[parser_state->pos] == '+' ||
+         parser_state->bytes.data[parser_state->pos] == '-'))
+      parser_state->pos++;
+
+    if (!scan_digits(parser_state)) parser_state->bad = true;
+  }
+
+  sn_string number_text =
+      sn_text(parser_state->arena, parser_state->bytes.data + start,
+              parser_state->pos - start);
+  node->kind = SN_JNUMBER;
+
+  if (!number_text.data) {
+    parser_state->bad = true;
+    return;
+  }
+
+  node->string = number_text;
 }
 
 /* Parse a bounded-depth JSON value while retaining numeric spelling for exact
@@ -223,186 +424,11 @@ static sn_json* read_json_value(parser* parser_state, size_t depth) {
   if (character == '"') {
     node->kind = SN_JSTRING;
     node->string = read_json_string(parser_state);
-    return node;
-  }
+  } else if (character == '[' || character == '{')
+    read_container(parser_state, node, character, depth);
+  else if (!read_literal(parser_state, node, character))
+    read_number(parser_state, node, character);
 
-  if (character == '[' || character == '{') {
-    if (depth == SN_JSON_MAX_DEPTH) {
-      parser_state->bad = true;
-      return node;
-    }
-
-    node->kind = character == '[' ? SN_JARRAY : SN_JOBJECT;
-    uint8_t close = character == '[' ? ']' : '}';
-    parser_state->pos++;
-    skip_space(parser_state);
-    sn_json** tail = &node->child;
-
-    if (parser_state->pos < parser_state->bytes.size &&
-        parser_state->bytes.data[parser_state->pos] == close) {
-      parser_state->pos++;
-      return node;
-    }
-
-    while (sn_work_on(parser_state->meter, 1), (!parser_state->bad)) {
-      sn_string key = {0};
-
-      if (character == '{') {
-        skip_space(parser_state);
-
-        if (parser_state->pos == parser_state->bytes.size ||
-            parser_state->bytes.data[parser_state->pos] != '"') {
-          parser_state->bad = true;
-          break;
-        }
-
-        key = read_json_string(parser_state);
-
-        /* Firmware can put a hash directly after a layer-table key. */
-        if (parser_state->layer_separators &&
-            parser_state->pos < parser_state->bytes.size &&
-            parser_state->bytes.data[parser_state->pos] == '#') {
-          parser_state->pos++;
-        } else {
-          skip_space(parser_state);
-
-          if (parser_state->pos == parser_state->bytes.size ||
-              parser_state->bytes.data[parser_state->pos++] != ':') {
-            parser_state->bad = true;
-            break;
-          }
-        }
-      }
-
-      sn_json* child = read_json_value(parser_state, depth + 1);
-
-      if (!child) break;
-
-      child->key = key;
-      child->order = node->count;
-      *tail = child;
-      tail = &child->next;
-      node->count++;
-      skip_space(parser_state);
-
-      if (parser_state->pos == parser_state->bytes.size) {
-        parser_state->bad = true;
-        break;
-      }
-
-      uint8_t next = parser_state->bytes.data[parser_state->pos++];
-
-      if (next == close) break;
-
-      if (next != ',') {
-        parser_state->bad = true;
-        break;
-      }
-
-      skip_space(parser_state);
-
-      if (parser_state->pos < parser_state->bytes.size &&
-          parser_state->bytes.data[parser_state->pos] == close) {
-        parser_state->pos++;
-        break;
-      }
-    }
-
-    return node;
-  }
-
-  const char* literal = character == 't'   ? "true"
-                        : character == 'f' ? "false"
-                        : character == 'n' ? "null"
-                                           : nullptr;
-
-  if (literal) {
-    size_t written = strlen(literal);
-
-    if (written > parser_state->bytes.size - parser_state->pos ||
-        sn_work_memcmp(parser_state->bytes.data + parser_state->pos, literal,
-                       written))
-      parser_state->bad = true;
-    else
-      parser_state->pos += written;
-
-    node->kind = character == 'n' ? SN_JNULL : SN_JBOOL;
-    node->boolean = character == 't';
-    return node;
-  }
-
-  size_t start = parser_state->pos;
-
-  if (character == '-') parser_state->pos++;
-
-  if (parser_state->pos == parser_state->bytes.size) {
-    parser_state->bad = true;
-    return node;
-  }
-
-  character = parser_state->bytes.data[parser_state->pos];
-
-  if (character == '0')
-    parser_state->pos++;
-  else if (character >= '1' && character <= '9') {
-    do {
-      parser_state->pos++;
-    } while (sn_work_on(parser_state->meter, 1),
-             (parser_state->pos < parser_state->bytes.size &&
-              parser_state->bytes.data[parser_state->pos] >= '0' &&
-              parser_state->bytes.data[parser_state->pos] <= '9'));
-
-  } else {
-    parser_state->bad = true;
-    return node;
-  }
-
-  if (parser_state->pos < parser_state->bytes.size &&
-      parser_state->bytes.data[parser_state->pos] == '.') {
-    parser_state->pos++;
-    size_t begin = parser_state->pos;
-
-    while (sn_work_on(parser_state->meter, 1),
-           (parser_state->pos < parser_state->bytes.size &&
-            parser_state->bytes.data[parser_state->pos] >= '0' &&
-            parser_state->bytes.data[parser_state->pos] <= '9'))
-      parser_state->pos++;
-
-    if (begin == parser_state->pos) parser_state->bad = true;
-  }
-
-  if (parser_state->pos < parser_state->bytes.size &&
-      (parser_state->bytes.data[parser_state->pos] == 'e' ||
-       parser_state->bytes.data[parser_state->pos] == 'E')) {
-    parser_state->pos++;
-
-    if (parser_state->pos < parser_state->bytes.size &&
-        (parser_state->bytes.data[parser_state->pos] == '+' ||
-         parser_state->bytes.data[parser_state->pos] == '-'))
-      parser_state->pos++;
-
-    size_t begin = parser_state->pos;
-
-    while (sn_work_on(parser_state->meter, 1),
-           (parser_state->pos < parser_state->bytes.size &&
-            parser_state->bytes.data[parser_state->pos] >= '0' &&
-            parser_state->bytes.data[parser_state->pos] <= '9'))
-      parser_state->pos++;
-
-    if (begin == parser_state->pos) parser_state->bad = true;
-  }
-
-  sn_string number_text =
-      sn_text(parser_state->arena, parser_state->bytes.data + start,
-              parser_state->pos - start);
-  node->kind = SN_JNUMBER;
-
-  if (!number_text.data) {
-    parser_state->bad = true;
-    return node;
-  }
-
-  node->string = number_text;
   return node;
 }
 /* JSON text may carry a byte-order mark or use a wide Unicode encoding.
@@ -725,7 +751,7 @@ static const sn_recognition* recognition_read(sn_arena* arena,
 
   if (!entries) return nullptr;
 
-  size_t index = 0, text_size = 0, texts = 0;
+  size_t index = 0, text_size = 0;
 
   for (const sn_json* node = elements ? elements->child : nullptr;
        sn_work(1), (node); node = node->next) {
@@ -773,7 +799,6 @@ static const sn_recognition* recognition_read(sn_arena* arena,
       }
 
       text_size += element->label.length + 1;
-      texts++;
     }
   }
 
@@ -795,7 +820,6 @@ static const sn_recognition* recognition_read(sn_arena* arena,
       pos += entries[word_node].label.length;
     }
 
-  (void)texts;
   recognition->text = (sn_string){text, pos};
   recognition->elements = entries;
   recognition->element_count = index;

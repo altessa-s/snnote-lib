@@ -166,22 +166,16 @@ static bool parse_page(sn_arena* arena, sn_bytes file, page_key key,
   if (sequence.data) {
     used = 0;
     sn_work_memset(stacked, 0, sizeof stacked);
-    size_t start = 0;
+    sn_string rest = sequence, token;
 
-    for (size_t index = 0; sn_work(1), (index <= sequence.length); index++)
-      if (index == sequence.length || sequence.data[index] == ',') {
-        sn_string token = {sequence.data + start, index - start};
-
-        for (int field_index = 0; sn_work(1), (field_index < LAYER_COUNT);
-             field_index++)
-          if (sn_equal(token, sn_layer_name_key((sn_layer_name)field_index)) &&
-              !stacked[field_index]) {
-            order[used++] = (sn_layer_name)field_index;
-            stacked[field_index] = true;
-          }
-
-        start = index + 1;
-      }
+    while (sn_split_next(&rest, ',', &token))
+      for (int field_index = 0; sn_work(1), (field_index < LAYER_COUNT);
+           field_index++)
+        if (sn_equal(token, sn_layer_name_key((sn_layer_name)field_index)) &&
+            !stacked[field_index]) {
+          order[used++] = (sn_layer_name)field_index;
+          stacked[field_index] = true;
+        }
 
     for (int field_index = 0; sn_work(1), (field_index < LAYER_COUNT);
          field_index++)
@@ -266,25 +260,16 @@ static bool parse_page(sn_arena* arena, sn_bytes file, page_key key,
   sn_string disabled = sn_unset(sn_field_value(fields, "DISABLE"));
 
   if (disabled.data) {
-    size_t count = 1;
-
-    for (size_t index = 0; sn_work(1), (index < disabled.length); index++)
-      if (disabled.data[index] == '|') count++;
-
+    size_t count = sn_split_count(disabled, '|');
     sn_rect* rects = sn_alloc(arena, count, sizeof *rects);
 
     if (!rects) return false;
 
-    size_t start = 0;
+    sn_string rest = disabled, part;
 
-    for (size_t index = 0; sn_work(1), (index <= disabled.length); index++)
-      if (index == disabled.length || disabled.data[index] == '|') {
-        if (sn_rect_parse((sn_string){disabled.data + start, index - start},
-                          rects + parsed_page->disabled_area_count))
-          parsed_page->disabled_area_count++;
-
-        start = index + 1;
-      }
+    while (sn_split_next(&rest, '|', &part))
+      if (sn_rect_parse(part, rects + parsed_page->disabled_area_count))
+        parsed_page->disabled_area_count++;
 
     parsed_page->disabled_areas = rects;
   }
@@ -304,6 +289,231 @@ void sn_notebook_free(sn_notebook* notebook) {
   if (sn_meter && sn_meter->owner == owner_data) sn_meter->owner = nullptr;
 
   free(owner_data);
+}
+
+/* Why a notebook parse failed, kept until the owner has been released. */
+typedef struct parse_failure {
+  /* Status returned when the parse stops at this point. */
+  sn_status status;
+  /* Diagnostic naming the step that failed. */
+  const char* detail;
+  /* Offset or count reported with the diagnostic. */
+  int64_t value;
+} parse_failure;
+
+/* Read the footer address, footer and header blocks, then the header fields
+ * the notebook publishes. On success *header_fields holds the header's
+ * fields and *footer_offset the footer block address. */
+static bool read_header(sn_arena* arena, sn_bytes file, sn_notebook* notebook,
+                        sn_metadata* header_fields, size_t* footer_offset,
+                        parse_failure* failure) {
+  sn_reader tail = {file.data, file.size, file.size - FILE_ADDRESS_SIZE, false};
+  size_t footer = sn_u32(&tail);
+  *failure = (parse_failure){
+      SN_ERR_MALFORMED, "footer block address or metadata", (int64_t)footer};
+
+  if (footer < FILE_HEADER_SIZE || footer >= file.size - FILE_ADDRESS_SIZE)
+    return false;
+
+  failure->status = sn_block_status(file, (int64_t)footer);
+
+  if (failure->status != SN_OK) return false;
+
+  failure->status = SN_ERR_MALFORMED;
+
+  if (!sn_metadata_at(arena, file, (int64_t)footer, &notebook->footer) ||
+      !notebook->footer.count)
+    return false;
+
+  int64_t header =
+      sn_number(notebook->footer, "FILE_FEATURE", FILE_HEADER_SIZE);
+  failure->detail = "header block FILE_FEATURE address or metadata";
+  failure->value = header;
+  failure->status = sn_block_status(file, header);
+
+  if (failure->status != SN_OK) return false;
+
+  failure->status = SN_ERR_MALFORMED;
+
+  if (!sn_metadata_at(arena, file, header, &notebook->header)) return false;
+
+  *header_fields =
+      sn_fields(arena, header ? (size_t)header + 4 : 0, notebook->header);
+  notebook->equipment_raw = sn_field_value(*header_fields, "APPLY_EQUIPMENT");
+
+  if (!notebook->equipment_raw.data)
+    notebook->equipment_raw = sn_text(arena, (const uint8_t*)"", 0);
+
+  notebook->equipment = sn_equipment_of(notebook->equipment_raw);
+  notebook->file_id = sn_unset(sn_field_value(*header_fields, "FILE_ID"));
+  *footer_offset = footer;
+  return true;
+}
+
+/* Collect the footer's PAGEn entries, sort them by page number then footer
+ * order, and keep the last entry of each number. Returns the keys, or null
+ * when they cannot be allocated; *unique receives how many remain. */
+static page_key* collect_page_keys(sn_arena* arena, const sn_notebook* notebook,
+                                   size_t* unique, parse_failure* failure) {
+  failure->detail = "footer page-index allocation";
+  failure->value = (int64_t)notebook->footer.count;
+  page_key* keys = sn_alloc(arena, notebook->footer.count, sizeof *keys);
+
+  if (!keys) return nullptr;
+
+  size_t count = 0;
+
+  for (size_t index = 0; sn_work(1), (index < notebook->footer.count);
+       index++) {
+    sn_metadata_entry entry = notebook->footer.entries[index];
+    int64_t number, address = 0;
+
+    if (entry.key.length <= 4 || sn_work_memcmp(entry.key.data, "PAGE", 4) ||
+        !sn_integer((sn_string){entry.key.data + 4, entry.key.length - 4},
+                    &number))
+      continue;
+
+    (void)sn_integer(entry.value, &address);
+    keys[count++] = (page_key){number, address, index};
+  }
+
+  sn_work_sort(keys, count, sizeof *keys, compare_page_keys);
+  size_t kept = 0;
+
+  for (size_t index = 0; sn_work(1), (index < count); index++) {
+    if (index + 1 < count && keys[index].number == keys[index + 1].number) {
+      sn_log_writef(SN_LOG_DEBUG, "duplicate page entry");
+      continue;
+    }
+
+    keys[kept++] = keys[index];
+  }
+
+  *unique = kept;
+  return keys;
+}
+
+/* Take the notebook sheet from APPLY_EQUIPMENT, or else measure it from the
+ * first RATTA_RLE layer bitmap among the pages. False when neither
+ * identifies a sheet. */
+static bool measure_notebook_sheet(sn_arena* arena, sn_bytes file,
+                                   sn_notebook* notebook, const page_key* keys,
+                                   size_t unique, parse_failure* failure) {
+  notebook->sheet = notebook->equipment == SN_EQUIPMENT_OTHER
+                        ? (sn_size){0}
+                        : sn_sheet(notebook->equipment_raw);
+
+  if (notebook->sheet.width != 0) return true;
+
+  for (size_t index = 0;
+       sn_work(1), (index < unique && notebook->sheet.width == 0); index++) {
+    sn_bytes page_bytes;
+
+    if (!sn_block(file, keys[index].address, &page_bytes)) continue;
+
+    sn_size* cached_sheet =
+        sn_cached(arena, sn_offset(arena, page_bytes.data), SN_CACHE_SHEET, 0);
+
+    if (cached_sheet) {
+      notebook->sheet = *cached_sheet;
+      continue;
+    }
+
+    sn_decode_begin(arena, sn_offset(arena, page_bytes.data), SN_CACHE_SHEET,
+                    0);
+    sn_metadata metadata;
+
+    if (!sn_metadata_at(arena, file, keys[index].address, &metadata)) continue;
+
+    sn_metadata fields =
+        sn_fields(arena, sn_offset(arena, page_bytes.data), metadata);
+
+    for (size_t field_index = 0; sn_work(1), (field_index < LAYER_COUNT);
+         field_index++) {
+      sn_metadata layer;
+      const sn_bitmap* bitmap;
+
+      if (!read_layer(
+              arena, file,
+              sn_field_number(fields,
+                              sn_layer_name_key((sn_layer_name)field_index), 0),
+              &layer, &bitmap))
+        continue;
+
+      if (bitmap && bitmap->encoding == SN_ENCODING_RATTA_RLE) {
+        notebook->sheet = measure_sheet(arena, bitmap->bytes);
+
+        if (notebook->sheet.width != 0) break;
+      }
+    }
+
+    sn_cache_put(arena, sn_offset(arena, page_bytes.data), SN_CACHE_SHEET, 0,
+                 &notebook->sheet, sizeof notebook->sheet);
+  }
+
+  if (notebook->sheet.width == 0) {
+    failure->detail =
+        "APPLY_EQUIPMENT and page bitmaps do not identify a sheet";
+    failure->value = 0;
+    return false;
+  }
+
+  sn_log_writef(SN_LOG_DEBUG, "notebook sheet measured from bitmap");
+  return true;
+}
+
+/* Parse every unique page in key order. A page block that does not read is
+ * skipped and counted; only an allocation failure stops the parse. Pages
+ * that share one block reuse the first parse through the page cache. */
+static bool parse_pages(sn_arena* arena, sn_bytes file, sn_notebook* notebook,
+                        const page_key* keys, size_t unique,
+                        parse_failure* failure) {
+  failure->detail = "page-array allocation";
+  failure->value = (int64_t)unique;
+  sn_page* pages = sn_alloc(arena, unique, sizeof *pages);
+
+  if (!pages) return false;
+
+  notebook->palette = sn_palette_for_format(notebook->format_version);
+
+  for (size_t index = 0; sn_work(1), (index < unique); index++) {
+    failure->detail = "page model allocation";
+    failure->value = keys[index].number;
+    sn_page parsed_page = {0};
+    sn_bytes page_bytes;
+    bool valid = sn_block(file, keys[index].address, &page_bytes);
+    cached_page* cached =
+        valid ? sn_cached(arena, sn_offset(arena, page_bytes.data),
+                          SN_CACHE_PAGE, 0)
+              : nullptr;
+    bool parsed = cached && cached->valid;
+
+    if (cached && cached->valid)
+      parsed_page = pages[cached->index];
+    else if (!cached && valid) {
+      sn_decode_begin(arena, sn_offset(arena, page_bytes.data), SN_CACHE_PAGE,
+                      0);
+      parsed =
+          parse_page(arena, file, keys[index], notebook->sheet, &parsed_page);
+      cached_page result = {notebook->page_count, parsed};
+      sn_cache_put(arena, sn_offset(arena, page_bytes.data), SN_CACHE_PAGE, 0,
+                   &result, sizeof result);
+    }
+
+    parsed_page.number = keys[index].number;
+
+    if (parsed)
+      pages[notebook->page_count++] = parsed_page;
+    else {
+      notebook->skipped_pages++;
+      sn_log_writef(SN_LOG_ERROR, "page does not read");
+    }
+
+    if (arena->failed) return false;
+  }
+
+  notebook->pages = pages;
+  return true;
 }
 
 /* Validate the container before publishing ownership. Optional corruption is
@@ -350,9 +560,7 @@ static sn_status parse_notebook(const uint8_t* data, size_t size,
   own->arena.budget = &own->budget;
   sn_arena* arena = &own->arena;
   sn_notebook* notebook = &own->notebook;
-  sn_status failure = SN_ERR_MALFORMED;
-  const char* failure_detail = "file copy allocation";
-  int64_t failure_value = 0;
+  parse_failure failure = {SN_ERR_MALFORMED, "file copy allocation", 0};
   uint8_t* copy = sn_alloc(arena, size, 1);
 
   if (!copy) goto fail;
@@ -363,187 +571,21 @@ static sn_status parse_notebook(const uint8_t* data, size_t size,
   arena->file_size = size;
   notebook->kind = data[0] == 'n' ? SN_KIND_NOTE : SN_KIND_MARK;
   notebook->format_version = version;
-  sn_reader tail = {copy, size, size - FILE_ADDRESS_SIZE, false};
-  size_t footer = sn_u32(&tail);
-  failure_detail = "footer block address or metadata";
-  failure_value = (int64_t)footer;
+  sn_metadata header_fields;
+  size_t footer, unique;
 
-  if (footer < FILE_HEADER_SIZE || footer >= size - FILE_ADDRESS_SIZE)
+  if (!read_header(arena, file, notebook, &header_fields, &footer, &failure))
     goto fail;
 
-  failure = sn_block_status(file, (int64_t)footer);
+  page_key* keys = collect_page_keys(arena, notebook, &unique, &failure);
 
-  if (failure != SN_OK) goto fail;
-
-  failure = SN_ERR_MALFORMED;
-
-  if (!sn_metadata_at(arena, file, (int64_t)footer, &notebook->footer) ||
-      !notebook->footer.count)
+  if (!keys ||
+      !measure_notebook_sheet(arena, file, notebook, keys, unique, &failure) ||
+      !parse_pages(arena, file, notebook, keys, unique, &failure))
     goto fail;
 
-  int64_t header =
-      sn_number(notebook->footer, "FILE_FEATURE", FILE_HEADER_SIZE);
-  failure_detail = "header block FILE_FEATURE address or metadata";
-  failure_value = header;
-  failure = sn_block_status(file, header);
-
-  if (failure != SN_OK) goto fail;
-
-  failure = SN_ERR_MALFORMED;
-
-  if (!sn_metadata_at(arena, file, header, &notebook->header)) goto fail;
-
-  sn_metadata header_fields =
-      sn_fields(arena, header ? (size_t)header + 4 : 0, notebook->header);
-  notebook->equipment_raw = sn_field_value(header_fields, "APPLY_EQUIPMENT");
-
-  if (!notebook->equipment_raw.data)
-    notebook->equipment_raw = sn_text(arena, (const uint8_t*)"", 0);
-
-  notebook->equipment = sn_equipment_of(notebook->equipment_raw);
-  notebook->file_id = sn_unset(sn_field_value(header_fields, "FILE_ID"));
-  failure_detail = "footer page-index allocation";
-  failure_value = (int64_t)notebook->footer.count;
-  page_key* keys = sn_alloc(arena, notebook->footer.count, sizeof *keys);
-
-  if (!keys) goto fail;
-
-  size_t count = 0;
-
-  for (size_t index = 0; sn_work(1), (index < notebook->footer.count);
-       index++) {
-    sn_metadata_entry entry = notebook->footer.entries[index];
-    int64_t number, address = 0;
-
-    if (entry.key.length <= 4 || sn_work_memcmp(entry.key.data, "PAGE", 4) ||
-        !sn_integer((sn_string){entry.key.data + 4, entry.key.length - 4},
-                    &number))
-      continue;
-
-    (void)sn_integer(entry.value, &address);
-    keys[count++] = (page_key){number, address, index};
-  }
-
-  sn_work_sort(keys, count, sizeof *keys, compare_page_keys);
-  size_t unique = 0;
-
-  for (size_t index = 0; sn_work(1), (index < count); index++) {
-    if (index + 1 < count && keys[index].number == keys[index + 1].number) {
-      sn_log_writef(SN_LOG_DEBUG, "duplicate page entry");
-      continue;
-    }
-
-    keys[unique++] = keys[index];
-  }
-
-  notebook->sheet = notebook->equipment == SN_EQUIPMENT_OTHER
-                        ? (sn_size){0}
-                        : sn_sheet(notebook->equipment_raw);
-
-  if (notebook->sheet.width == 0) {
-    for (size_t index = 0;
-         sn_work(1), (index < unique && notebook->sheet.width == 0); index++) {
-      sn_bytes page_bytes;
-
-      if (!sn_block(file, keys[index].address, &page_bytes)) continue;
-
-      sn_size* cached_sheet = sn_cached(
-          arena, sn_offset(arena, page_bytes.data), SN_CACHE_SHEET, 0);
-
-      if (cached_sheet) {
-        notebook->sheet = *cached_sheet;
-        continue;
-      }
-
-      sn_decode_begin(arena, sn_offset(arena, page_bytes.data), SN_CACHE_SHEET,
-                      0);
-      sn_metadata metadata;
-
-      if (!sn_metadata_at(arena, file, keys[index].address, &metadata))
-        continue;
-
-      sn_metadata fields =
-          sn_fields(arena, sn_offset(arena, page_bytes.data), metadata);
-
-      for (size_t field_index = 0; sn_work(1), (field_index < LAYER_COUNT);
-           field_index++) {
-        sn_metadata layer;
-        const sn_bitmap* bitmap;
-
-        if (!read_layer(
-                arena, file,
-                sn_field_number(
-                    fields, sn_layer_name_key((sn_layer_name)field_index), 0),
-                &layer, &bitmap))
-          continue;
-
-        if (bitmap && bitmap->encoding == SN_ENCODING_RATTA_RLE) {
-          notebook->sheet = measure_sheet(arena, bitmap->bytes);
-
-          if (notebook->sheet.width != 0) break;
-        }
-      }
-
-      sn_cache_put(arena, sn_offset(arena, page_bytes.data), SN_CACHE_SHEET, 0,
-                   &notebook->sheet, sizeof notebook->sheet);
-    }
-
-    if (notebook->sheet.width == 0) {
-      failure_detail =
-          "APPLY_EQUIPMENT and page bitmaps do not identify a sheet";
-      failure_value = 0;
-      goto fail;
-    }
-
-    sn_log_writef(SN_LOG_DEBUG, "notebook sheet measured from bitmap");
-  }
-
-  failure_detail = "page-array allocation";
-  failure_value = (int64_t)unique;
-  sn_page* pages = sn_alloc(arena, unique, sizeof *pages);
-
-  if (!pages) goto fail;
-
-  notebook->palette = sn_palette_for_format(version);
-
-  for (size_t index = 0; sn_work(1), (index < unique); index++) {
-    failure_detail = "page model allocation";
-    failure_value = keys[index].number;
-    sn_page parsed_page = {0};
-    sn_bytes page_bytes;
-    bool valid = sn_block(file, keys[index].address, &page_bytes);
-    cached_page* cached =
-        valid ? sn_cached(arena, sn_offset(arena, page_bytes.data),
-                          SN_CACHE_PAGE, 0)
-              : nullptr;
-    bool parsed = cached && cached->valid;
-
-    if (cached && cached->valid)
-      parsed_page = pages[cached->index];
-    else if (!cached && valid) {
-      sn_decode_begin(arena, sn_offset(arena, page_bytes.data), SN_CACHE_PAGE,
-                      0);
-      parsed =
-          parse_page(arena, file, keys[index], notebook->sheet, &parsed_page);
-      cached_page result = {notebook->page_count, parsed};
-      sn_cache_put(arena, sn_offset(arena, page_bytes.data), SN_CACHE_PAGE, 0,
-                   &result, sizeof result);
-    }
-
-    parsed_page.number = keys[index].number;
-
-    if (parsed)
-      pages[notebook->page_count++] = parsed_page;
-    else {
-      notebook->skipped_pages++;
-      sn_log_writef(SN_LOG_ERROR, "page does not read");
-    }
-    if (arena->failed) goto fail;
-  }
-
-  notebook->pages = pages;
-  failure_detail = "footer annotations or HIGHLIGHTINFO allocation";
-  failure_value = (int64_t)footer;
+  failure.detail = "footer annotations or HIGHLIGHTINFO allocation";
+  failure.value = (int64_t)footer;
   sn_annotations(arena, file, notebook, header_fields);
 
   if (arena->failed) goto fail;
@@ -553,14 +595,14 @@ static sn_status parse_notebook(const uint8_t* data, size_t size,
 fail:
 
   if (arena->failed) {
-    failure = own->budget.exceeded ? SN_ERR_LIMIT : SN_ERR_OUT_OF_MEMORY;
+    failure.status = own->budget.exceeded ? SN_ERR_LIMIT : SN_ERR_OUT_OF_MEMORY;
 
     if (own->budget.exceeded)
-      failure_detail = "parse allocation budget exceeded";
+      failure.detail = "parse allocation budget exceeded";
   }
 
   sn_notebook_free(notebook);
-  return sn_error_at(err, failure, failure_value, failure_detail);
+  return sn_error_at(err, failure.status, failure.value, failure.detail);
 }
 
 /* Keep the meter in the caller frame: its fields remain defined after the

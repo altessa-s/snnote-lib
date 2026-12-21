@@ -158,20 +158,29 @@ void sn_test_alloc_fail_after(size_t count) {
 bool sn_test_alloc_did_fail(void) { return allocation_failed; }
 #endif
 
+/* Counts one allocation against the test thread's injected failure and
+ * reports whether this is the allocation that must fail. Outside test builds
+ * nothing is ever injected. */
+static bool inject_failure(void) {
+#ifdef SNNOTE_TESTING
+  if (allocations_remaining == SIZE_MAX) return false;
+
+  if (!allocations_remaining) {
+    allocations_remaining = SIZE_MAX;
+    allocation_failed = true;
+    return true;
+  }
+
+  allocations_remaining--;
+#endif
+  return false;
+}
+
 /* The owner and arena share the injection point so every parse allocation
  * can fail, including the one made before an arena exists. */
 void* sn_calloc(size_t count, size_t width) {
-#ifdef SNNOTE_TESTING
-  if (allocations_remaining != SIZE_MAX) {
-    if (allocations_remaining == 0) {
-      allocations_remaining = SIZE_MAX;
-      allocation_failed = true;
-      return nullptr;
-    }
+  if (inject_failure()) return nullptr;
 
-    allocations_remaining--;
-  }
-#endif
   return calloc(count, width);
 }
 
@@ -185,17 +194,11 @@ void* sn_alloc(sn_arena* arena, size_t count, size_t width) {
 
   if (arena->failed) return nullptr;
   if (!count || !width) return &empty;
-#ifdef SNNOTE_TESTING
-  if (allocations_remaining != SIZE_MAX) {
-    if (!allocations_remaining) {
-      allocations_remaining = SIZE_MAX;
-      allocation_failed = arena->failed = true;
-      return nullptr;
-    }
-
-    allocations_remaining--;
+  if (inject_failure()) {
+    arena->failed = true;
+    return nullptr;
   }
-#endif
+
   size_t alignment = alignof(max_align_t);
 
   if (count > (SIZE_MAX - sizeof(sn_chunk) - alignment) / width) {
@@ -602,6 +605,40 @@ sn_string sn_unset(sn_string text) {
   return !text.length || sn_equal(text, "none") || sn_equal(text, "0")
              ? (sn_string){0}
              : text;
+}
+
+/* Scan rest up to the next separator, charging one work unit per byte
+ * looked at, and one more when the final part is taken, so a whole split
+ * costs length + 2 units like the single loops it replaced. A null
+ * rest.data marks the text as used up. */
+bool sn_split_next(sn_string* rest, char sep, sn_string* part) {
+  if (!rest->data) return false;
+
+  size_t index = 0;
+
+  while (sn_work(1), (index < rest->length && rest->data[index] != sep))
+    index++;
+
+  *part = (sn_string){rest->data, index};
+
+  if (index == rest->length) {
+    sn_work(1);
+    *rest = (sn_string){0};
+  } else {
+    *rest = (sn_string){rest->data + index + 1, rest->length - index - 1};
+  }
+
+  return true;
+}
+
+/* Count the separators in text, charging one work unit per byte. */
+size_t sn_split_count(sn_string text, char sep) {
+  size_t count = 1;
+
+  for (size_t index = 0; sn_work(1), (index < text.length); index++)
+    if (text.data[index] == sep) count++;
+
+  return count;
 }
 
 /* Trim the format whitespace set by Unicode scalar, optionally including line

@@ -118,30 +118,39 @@ static void subtract_integer(decimal_integer* first,
     first->used--;
 }
 
-/* Parse ASCII decimal syntax without consulting or modifying process locale.
- * Integer division supplies the significand bits and an exact remainder,
- * then one nearest-even rounding decides the binary64 value. */
-static bool decimal_read(sn_string text, double* out, bool fast) {
-  /* Bound the signed counters well beyond any addressable notebook. The
-   * explicit exponent can saturate only beyond all possible cancellation. */
-  if (!text.data || !text.length || !out) return false;
+/* A decimal literal reduced to the values both conversions start from. */
+typedef struct decimal_parts {
+  /* Up to DECIMAL_DIGITS significant digits as an exact integer. */
+  decimal_integer numerator;
+  /* The first 19 significant digits, for the fast path. */
+  uint64_t coefficient;
+  /* Significant digits kept in numerator, leading zeros excluded. */
+  size_t significant;
+  /* Power of ten that scales numerator to the literal's magnitude. */
+  int64_t exponent;
+  /* Whether the literal has a minus sign. */
+  bool negative;
+  /* Whether a nonzero digit was dropped beyond DECIMAL_DIGITS. */
+  bool sticky;
+} decimal_parts;
+
+/* Scan an optional sign, digits with at most one point and an optional
+ * exponent into parts. The signed counters are bounded well beyond any
+ * addressable notebook, and the explicit exponent saturates only beyond all
+ * possible cancellation. False when the text is not entirely a number. */
+static bool scan_decimal(sn_string text, decimal_parts* parts) {
 #if SIZE_MAX > INT64_MAX / 4
   if (text.length > INT64_MAX / 4) return false;
 #endif
   size_t position = 0;
-  bool negative = false;
 
   if (text.data[position] == '-' || text.data[position] == '+') {
-    negative = text.data[position++] == '-';
+    parts->negative = text.data[position++] == '-';
 
     if (position == text.length) return false;
   }
 
-  decimal_integer numerator = {0}, denominator = {.limbs = {1}, .used = 1};
-  size_t significant = 0;
-  uint64_t coefficient = 0;
-  int64_t decimal_exponent = 0;
-  bool point = false, digit_seen = false, sticky = false;
+  bool point = false, digit_seen = false;
 
   for (; sn_work(1), (position < text.length); position++) {
     char character = text.data[position];
@@ -156,17 +165,18 @@ static bool decimal_read(sn_string text, double* out, bool fast) {
     digit_seen = true;
     uint32_t digit = (uint32_t)(character - '0');
 
-    if (point) decimal_exponent--;
-    if (!significant && !digit) continue;
+    if (point) parts->exponent--;
+    if (!parts->significant && !digit) continue;
 
-    if (significant < DECIMAL_DIGITS) {
-      if (significant < 19) coefficient = coefficient * 10 + digit;
+    if (parts->significant < DECIMAL_DIGITS) {
+      if (parts->significant < 19)
+        parts->coefficient = parts->coefficient * 10 + digit;
 
-      multiply_add(&numerator, 10, digit);
-      significant++;
+      multiply_add(&parts->numerator, 10, digit);
+      parts->significant++;
     } else {
-      decimal_exponent++;
-      sticky |= digit != 0;
+      parts->exponent++;
+      parts->sticky |= digit != 0;
     }
   }
 
@@ -199,55 +209,70 @@ static bool decimal_read(sn_string text, double* out, bool fast) {
 
     if (position == start) return false;
 
-    decimal_exponent += exponent_negative ? -exponent : exponent;
+    parts->exponent += exponent_negative ? -exponent : exponent;
   }
 
-  if (position != text.length) return false;
+  return position == text.length;
+}
 
-  /* Both operands are exact binary64 values. One correctly rounded operation
-   * therefore gives the same result as exact rational rounding. */
+/* Convert with one floating-point operation when the coefficient and the power
+ * of ten are both exact binary64 values; one correctly rounded operation then
+ * gives the same result as exact rational rounding. False when the literal or
+ * the floating-point environment rules this out. */
+static bool fast_path(const decimal_parts* parts, double* out) {
   static const double powers[] = {
       1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
       1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
 
-  if (FLT_EVAL_METHOD == 0 && fast && fegetround() == FE_TONEAREST &&
-      significant <= 19 && (uint64_t)(double)coefficient == coefficient &&
-      decimal_exponent >= -22 && decimal_exponent <= 22) {
-    double value = decimal_exponent < 0
-                       ? (double)coefficient / powers[-decimal_exponent]
-                       : (double)coefficient * powers[decimal_exponent];
-    *out = negative ? -value : value;
-    return true;
-  }
+  if (FLT_EVAL_METHOD != 0 || fegetround() != FE_TONEAREST ||
+      parts->significant > 19 ||
+      (uint64_t)(double)parts->coefficient != parts->coefficient ||
+      parts->exponent < -22 || parts->exponent > 22)
+    return false;
 
-  int64_t magnitude = decimal_exponent + (int64_t)significant;
+  double value = parts->exponent < 0
+                     ? (double)parts->coefficient / powers[-parts->exponent]
+                     : (double)parts->coefficient * powers[parts->exponent];
+  *out = parts->negative ? -value : value;
+  return true;
+}
 
-  if (!significant || magnitude < -324) {
+/* Integer division supplies the significand bits and an exact remainder, then
+ * one nearest-even rounding decides the binary64 value. Magnitudes outside
+ * the binary64 range go straight to zero or infinity. */
+static void exact_round(decimal_parts* parts, double* out) {
+  bool negative = parts->negative;
+  decimal_integer* numerator = &parts->numerator;
+  decimal_integer denominator = {.limbs = {1}, .used = 1};
+  int64_t decimal_exponent = parts->exponent;
+  int64_t magnitude = decimal_exponent + (int64_t)parts->significant;
+
+  if (!parts->significant || magnitude < -324) {
     *out = negative ? -0.0 : 0.0;
-    return true;
+    return;
   }
 
   if (magnitude > 309) {
     *out = negative ? -INFINITY : INFINITY;
-    return true;
+    return;
   }
 
   for (; sn_work(1), (decimal_exponent > 0); decimal_exponent--)
-    multiply_add(&numerator, 10, 0);
+    multiply_add(numerator, 10, 0);
 
   for (; sn_work(1), (decimal_exponent < 0); decimal_exponent++)
     multiply_add(&denominator, 10, 0);
 
-  int binary_exponent = bit_length(&numerator) - bit_length(&denominator);
+  int binary_exponent = bit_length(numerator) - bit_length(&denominator);
 
   if (binary_exponent >= 0)
     shift_integer(&denominator, binary_exponent);
   else
-    shift_integer(&numerator, -binary_exponent);
+    shift_integer(numerator, -binary_exponent);
 
   /* Equal bit lengths put the ratio in [1/2,2); at most one correction. */
-  if (compare_integer(&numerator, &denominator) < 0) {
-    shift_integer(&numerator, 1);
+  if (compare_integer(numerator, &denominator) < 0) {
+    shift_integer(numerator, 1);
     binary_exponent--;
   }
 
@@ -258,24 +283,24 @@ static bool decimal_read(sn_string text, double* out, bool fast) {
 
   if (bits < 0) {
     *out = negative ? -0.0 : 0.0;
-    return true;
+    return;
   }
 
   for (int bit = 0; sn_work(1), (bit < bits); bit++) {
     significand <<= 1;
 
-    if (compare_integer(&numerator, &denominator) >= 0) {
-      subtract_integer(&numerator, &denominator);
+    if (compare_integer(numerator, &denominator) >= 0) {
+      subtract_integer(numerator, &denominator);
       significand |= 1;
     }
 
-    multiply_add(&numerator, 2, 0);
+    multiply_add(numerator, 2, 0);
   }
 
   /* With zero bits, the normalized value itself is the rounding bit. */
-  int halfway = compare_integer(&numerator, &denominator);
+  int halfway = compare_integer(numerator, &denominator);
 
-  if (halfway > 0 || (halfway == 0 && (sticky || (significand & 1))))
+  if (halfway > 0 || (halfway == 0 && (parts->sticky || (significand & 1))))
     significand++;
 
   /* ldexp follows the host rounding mode on overflow. The significand above
@@ -286,6 +311,20 @@ static bool decimal_read(sn_string text, double* out, bool fast) {
                      ? INFINITY
                      : ldexp((double)significand, binary_exponent - bits + 1);
   *out = negative ? -value : value;
+}
+
+/* Parse ASCII decimal syntax without consulting or modifying process locale.
+ * fast allows the one-operation path; tests turn it off to reach the exact
+ * big-integer rounding. */
+static bool decimal_read(sn_string text, double* out, bool fast) {
+  if (!text.data || !text.length || !out) return false;
+
+  decimal_parts parts = {0};
+
+  if (!scan_decimal(text, &parts)) return false;
+  if (fast && fast_path(&parts, out)) return true;
+
+  exact_round(&parts, out);
   return true;
 }
 

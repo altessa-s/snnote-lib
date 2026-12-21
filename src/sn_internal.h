@@ -150,6 +150,13 @@ sn_string sn_unset(sn_string text);
 /* Slice of text without surrounding format whitespace, and optionally newlines.
  */
 sn_string sn_trim(sn_string text, bool newlines);
+/* Take the next sep-delimited part of rest into part and advance rest past
+ * the separator. An empty text yields one empty part; false once the last part
+ * has been taken. */
+bool sn_split_next(sn_string* rest, char sep, sn_string* part);
+/* Number of parts sn_split_next yields for text: one more than its
+ * separators. */
+size_t sn_split_count(sn_string text, char sep);
 /* Parse a decimal number into a correctly rounded double. */
 bool sn_double(sn_string text, double* out);
 /* Parse a signed decimal integer; false on overflow or stray characters. */

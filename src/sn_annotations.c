@@ -9,24 +9,20 @@ bool sn_rect_parse(sn_string text, sn_rect* out) {
   if (!text.data) return false;
 
   double values[4];
-  size_t count = 0, start = 0;
+  size_t count = 0;
+  sn_string rest = text, part;
 
-  for (size_t index = 0; sn_work(1), (index <= text.length); index++)
-    if (index == text.length || text.data[index] == ',') {
-      if (index > start) {
-        double number;
-        sn_string part =
-            sn_trim((sn_string){text.data + start, index - start}, false);
+  while (sn_split_next(&rest, ',', &part)) {
+    double number;
 
-        if (sn_double(part, &number) && isfinite(number)) {
-          if (count == 4) return false;
+    if (!part.length) continue;
 
-          values[count++] = number;
-        }
-      }
+    if (sn_double(sn_trim(part, false), &number) && isfinite(number)) {
+      if (count == 4) return false;
 
-      start = index + 1;
+      values[count++] = number;
     }
+  }
 
   if (count != 4) return false;
 
@@ -206,6 +202,155 @@ static sn_string decode_annotation_text(sn_arena* arena, sn_string text,
   return result;
 }
 
+/* Rectangle used when an annotation stores none. */
+static const sn_rect null_rect = {.is_null = true};
+
+/* Decode a TITLE_ record from its block, or reuse the cached decode of the
+ * same block. The page number always comes from this record's key. False when
+ * the title bitmap does not read. */
+static bool read_title(sn_arena* arena, sn_bytes file, sn_string key,
+                       sn_bytes block, sn_metadata full_metadata,
+                       sn_metadata metadata, sn_title* out) {
+  sn_title* cached =
+      sn_cached(arena, sn_offset(arena, block.data), SN_CACHE_TITLE, 0);
+
+  if (cached) {
+    *out = *cached;
+    out->page_number = page_number(key);
+    return true;
+  }
+
+  sn_title title = {.page_number = page_number(key), .metadata = full_metadata};
+  sn_decode_begin(arena, sn_offset(arena, block.data), SN_CACHE_TITLE, 0);
+  title.level = sn_field_number(metadata, "TITLELEVEL", 1);
+  title.style = sn_field_number(metadata, "TITLESTYLE", 0);
+  title.rect = metadata_rect(metadata, "TITLERECT", null_rect);
+  title.original_rect = metadata_rect(metadata, "TITLERECTORI", title.rect);
+
+  if (!sn_bitmap_at(arena, file, metadata, "TITLEBITMAP", "TITLEPROTOCOL",
+                    &title.bitmap))
+    return false;
+
+  sn_cache_put(arena, sn_offset(arena, block.data), SN_CACHE_TITLE, 0, &title,
+               sizeof title);
+  *out = title;
+  return true;
+}
+
+/* Read a keyword's text: the NUL-terminated KEYWORDSITE block when there is
+ * one, decoded once per block, or else the trimmed KEYWORD field. False when
+ * the KEYWORDSITE address does not read. */
+static bool read_keyword_text(sn_arena* arena, sn_bytes file,
+                              sn_metadata metadata, sn_string* out) {
+  sn_bytes bytes;
+
+  if (!sn_block(file, sn_field_number(metadata, "KEYWORDSITE", 0), &bytes))
+    return false;
+
+  sn_string text;
+
+  if (bytes.data) {
+    sn_string* cached_text =
+        sn_cached(arena, sn_offset(arena, bytes.data), SN_CACHE_TEXT, 0);
+
+    if (cached_text)
+      text = *cached_text;
+    else {
+      sn_decode_begin(arena, sn_offset(arena, bytes.data), SN_CACHE_TEXT, 0);
+      size_t len = 0;
+
+      while (sn_work(1), (len < bytes.size && bytes.data[len])) len++;
+
+      text = copy_trimmed(arena, sn_text(arena, bytes.data, len));
+      sn_cache_put(arena, sn_offset(arena, bytes.data), SN_CACHE_TEXT, 0, &text,
+                   sizeof text);
+    }
+  } else
+    text = sn_field_value(metadata, "KEYWORD");
+
+  if (!text.data) text = sn_text(arena, (const uint8_t*)"", 0);
+  if (!bytes.data) text = copy_trimmed(arena, text);
+
+  *out = text;
+  return true;
+}
+
+/* Decode a KEYWORD_ record from its block, or reuse the cached decode of the
+ * same block. A missing or nonpositive KEYWORDPAGE falls back to the page in
+ * this record's key. False when the keyword text does not read. */
+static bool read_keyword(sn_arena* arena, sn_bytes file, sn_string key,
+                         sn_bytes block, sn_metadata full_metadata,
+                         sn_metadata metadata, sn_keyword* out) {
+  sn_keyword keyword = {.metadata = full_metadata};
+  sn_keyword* cached =
+      sn_cached(arena, sn_offset(arena, block.data), SN_CACHE_KEYWORD, 0);
+
+  if (cached)
+    keyword = *cached;
+  else {
+    sn_decode_begin(arena, sn_offset(arena, block.data), SN_CACHE_KEYWORD, 0);
+    keyword.page_number = sn_field_number(metadata, "KEYWORDPAGE", 0);
+    keyword.rect = metadata_rect(metadata, "KEYWORDRECT", null_rect);
+    keyword.original_rect =
+        metadata_rect(metadata, "KEYWORDRECTORI", keyword.rect);
+
+    if (!read_keyword_text(arena, file, metadata, &keyword.text)) return false;
+
+    sn_cache_put(arena, sn_offset(arena, block.data), SN_CACHE_KEYWORD, 0,
+                 &keyword, sizeof keyword);
+  }
+
+  if (keyword.page_number <= 0) keyword.page_number = page_number(key);
+
+  *out = keyword;
+  return true;
+}
+
+/* Decode a LINK record from its block, or reuse the cached decode of the same
+ * block. The page number always comes from this record's key. False when the
+ * link bitmap does not read. */
+static bool read_link(sn_arena* arena, sn_bytes file, sn_string key,
+                      sn_bytes block, sn_metadata full_metadata,
+                      sn_metadata metadata, sn_link* out) {
+  sn_link* cached =
+      sn_cached(arena, sn_offset(arena, block.data), SN_CACHE_LINK, 0);
+
+  if (cached) {
+    *out = *cached;
+    out->page_number = page_number(key);
+    return true;
+  }
+
+  sn_link link = {.page_number = page_number(key), .metadata = full_metadata};
+  sn_decode_begin(arena, sn_offset(arena, block.data), SN_CACHE_LINK, 0);
+  link.rect = metadata_rect(metadata, "LINKRECT", null_rect);
+  link.kind = sn_field_number(metadata, "LINKTYPE", 0);
+  link.direction = sn_field_number(metadata, "LINKINOUT", 0);
+  link.style = sn_field_number(metadata, "LINKSTYLE", 0);
+  link.target_path = decode_annotation_text(
+      arena, sn_unset(sn_field_value(metadata, "LINKFILE")), false, false);
+  link.target_file_id = sn_unset(sn_field_value(metadata, "LINKFILEID"));
+  link.target_page_id = sn_unset(sn_field_value(metadata, "PAGEID"));
+  link.target_page_number = sn_field_number(metadata, "OBJPAGE", 0);
+  link.has_target_page_number = link.target_page_number > 0;
+  link.timestamp = sn_unset(sn_field_value(metadata, "LINKTIMESTAMP"));
+  sn_string text = sn_unset(sn_field_value(metadata, "SHOWTEXT"));
+
+  if (!text.data) text = sn_unset(sn_field_value(metadata, "FULLTEXT"));
+
+  link.text = decode_annotation_text(arena, text, true, true);
+
+  if (link.kind == 4) link.url = link.target_path;
+  if (!sn_bitmap_at(arena, file, metadata, "LINKBITMAP", "LINKPROTOCAL",
+                    &link.bitmap))
+    return false;
+
+  sn_cache_put(arena, sn_offset(arena, block.data), SN_CACHE_LINK, 0, &link,
+               sizeof link);
+  *out = link;
+  return true;
+}
+
 /* Read optional footer records independently, then resolve duplicates without
  * changing insertion order; bad blocks are diagnosed and skipped. */
 void sn_annotations(sn_arena* arena, sn_bytes file, sn_notebook* notebook,
@@ -298,132 +443,35 @@ void sn_annotations(sn_arena* arena, sn_bytes file, sn_notebook* notebook,
 
     sn_metadata full_metadata = metadata;
     metadata = sn_fields(arena, sn_offset(arena, block.data), metadata);
-    sn_rect null = {.is_null = true};
 
     if (is_title) {
-      sn_title title = {.page_number = page_number(entry.key),
-                        .metadata = full_metadata};
-      sn_title* cached =
-          sn_cached(arena, sn_offset(arena, block.data), SN_CACHE_TITLE, 0);
+      sn_title title;
 
-      if (cached) {
-        title = *cached;
-        title.page_number = page_number(entry.key);
-        goto title_ready;
-      }
-
-      sn_decode_begin(arena, sn_offset(arena, block.data), SN_CACHE_TITLE, 0);
-      title.level = sn_field_number(metadata, "TITLELEVEL", 1);
-      title.style = sn_field_number(metadata, "TITLESTYLE", 0);
-      title.rect = metadata_rect(metadata, "TITLERECT", null);
-      title.original_rect = metadata_rect(metadata, "TITLERECTORI", title.rect);
-
-      if (!sn_bitmap_at(arena, file, metadata, "TITLEBITMAP", "TITLEPROTOCOL",
-                        &title.bitmap))
+      if (!read_title(arena, file, entry.key, block, full_metadata, metadata,
+                      &title))
         goto bad;
 
-      sn_cache_put(arena, sn_offset(arena, block.data), SN_CACHE_TITLE, 0,
-                   &title, sizeof title);
-    title_ready:
       size_t index = notebook->title_count++;
       titles[index] = title;
       title_keys[index] = (annotation_identity){entry.key, title.rect, index};
     } else if (is_keyword) {
-      sn_keyword keyword = {.metadata = full_metadata};
-      sn_keyword* cached =
-          sn_cached(arena, sn_offset(arena, block.data), SN_CACHE_KEYWORD, 0);
+      sn_keyword keyword;
 
-      if (cached) {
-        keyword = *cached;
-      }
-
-      if (cached) goto keyword_ready;
-
-      sn_decode_begin(arena, sn_offset(arena, block.data), SN_CACHE_KEYWORD, 0);
-      keyword.page_number = sn_field_number(metadata, "KEYWORDPAGE", 0);
-      keyword.rect = metadata_rect(metadata, "KEYWORDRECT", null);
-      keyword.original_rect =
-          metadata_rect(metadata, "KEYWORDRECTORI", keyword.rect);
-      sn_bytes bytes;
-
-      if (!sn_block(file, sn_field_number(metadata, "KEYWORDSITE", 0), &bytes))
+      if (!read_keyword(arena, file, entry.key, block, full_metadata, metadata,
+                        &keyword))
         goto bad;
-
-      if (bytes.data) {
-        sn_string* cached_text =
-            sn_cached(arena, sn_offset(arena, bytes.data), SN_CACHE_TEXT, 0);
-
-        if (cached_text)
-          keyword.text = *cached_text;
-        else {
-          sn_decode_begin(arena, sn_offset(arena, bytes.data), SN_CACHE_TEXT,
-                          0);
-          size_t len = 0;
-
-          while (sn_work(1), (len < bytes.size && bytes.data[len])) len++;
-
-          keyword.text = copy_trimmed(arena, sn_text(arena, bytes.data, len));
-          sn_cache_put(arena, sn_offset(arena, bytes.data), SN_CACHE_TEXT, 0,
-                       &keyword.text, sizeof keyword.text);
-        }
-
-      } else
-
-        keyword.text = sn_field_value(metadata, "KEYWORD");
-
-      if (!keyword.text.data)
-        keyword.text = sn_text(arena, (const uint8_t*)"", 0);
-      if (!bytes.data) keyword.text = copy_trimmed(arena, keyword.text);
-
-      sn_cache_put(arena, sn_offset(arena, block.data), SN_CACHE_KEYWORD, 0,
-                   &keyword, sizeof keyword);
-    keyword_ready:
-
-      if (keyword.page_number <= 0)
-        keyword.page_number = page_number(entry.key);
 
       size_t index = notebook->keyword_count++;
       keywords[index] = keyword;
       keyword_keys[index] =
           (annotation_identity){entry.key, keyword.rect, index};
     } else {
-      sn_link link = {.page_number = page_number(entry.key),
-                      .metadata = full_metadata};
-      sn_link* cached =
-          sn_cached(arena, sn_offset(arena, block.data), SN_CACHE_LINK, 0);
+      sn_link link;
 
-      if (cached) {
-        link = *cached;
-        link.page_number = page_number(entry.key);
-        goto link_ready;
-      }
-
-      sn_decode_begin(arena, sn_offset(arena, block.data), SN_CACHE_LINK, 0);
-      link.rect = metadata_rect(metadata, "LINKRECT", null);
-      link.kind = sn_field_number(metadata, "LINKTYPE", 0);
-      link.direction = sn_field_number(metadata, "LINKINOUT", 0);
-      link.style = sn_field_number(metadata, "LINKSTYLE", 0);
-      link.target_path = decode_annotation_text(
-          arena, sn_unset(sn_field_value(metadata, "LINKFILE")), false, false);
-      link.target_file_id = sn_unset(sn_field_value(metadata, "LINKFILEID"));
-      link.target_page_id = sn_unset(sn_field_value(metadata, "PAGEID"));
-      link.target_page_number = sn_field_number(metadata, "OBJPAGE", 0);
-      link.has_target_page_number = link.target_page_number > 0;
-      link.timestamp = sn_unset(sn_field_value(metadata, "LINKTIMESTAMP"));
-      sn_string text = sn_unset(sn_field_value(metadata, "SHOWTEXT"));
-
-      if (!text.data) text = sn_unset(sn_field_value(metadata, "FULLTEXT"));
-
-      link.text = decode_annotation_text(arena, text, true, true);
-
-      if (link.kind == 4) link.url = link.target_path;
-      if (!sn_bitmap_at(arena, file, metadata, "LINKBITMAP", "LINKPROTOCAL",
-                        &link.bitmap))
+      if (!read_link(arena, file, entry.key, block, full_metadata, metadata,
+                     &link))
         goto bad;
 
-      sn_cache_put(arena, sn_offset(arena, block.data), SN_CACHE_LINK, 0, &link,
-                   sizeof link);
-    link_ready:
       links[notebook->link_count++] = link;
     }
 
