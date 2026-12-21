@@ -18,8 +18,8 @@
 #include <unistd.h>
 
 #include "sn_generate.h"
-/* Checks that sndump exits with 2 when the final buffered write to stdout
- * fails. */
+/* Checks that sndump exits with 1, the I/O error status, when the final
+ * buffered write to stdout fails. */
 static void failed_flush(void) {
   char path[] = "/tmp/snnote-output-XXXXXX";
   int fd = mkstemp(path);
@@ -54,8 +54,8 @@ static void failed_flush(void) {
   if (child > 0) {
     int status = 0;
     SN_CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-                 WEXITSTATUS(status) == 2,
-             "final buffered write failure returns 2");
+                 WEXITSTATUS(status) == 1,
+             "final buffered write failure returns 1");
   }
 
   unlink(path);

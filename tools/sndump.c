@@ -396,8 +396,8 @@ static void dump_highlight(const sn_highlight* value) {
     dump_rect(&(value->document_rects)[index]);
 }
 /* Print the notebook header, pages, annotations and templates in a stable
- * order. */
-static void dump_notebook(const sn_notebook* value) {
+ * order; false when the template ordering cannot be allocated. */
+static bool dump_notebook(const sn_notebook* value) {
   integer("kind", (int64_t)(value->kind));
   integer("version", (int64_t)(value->format_version));
   string("equipment", value->equipment_raw);
@@ -440,7 +440,10 @@ static void dump_notebook(const sn_notebook* value) {
   integer("templates", (int64_t)value->template_count);
   const sn_template** order = malloc(value->template_count * sizeof *order);
 
-  if (!order && value->template_count) exit(2);
+  if (!order && value->template_count) {
+    fputs("sndump: allocation failed\n", stderr);
+    return false;
+  }
 
   for (size_t index = 0; index < value->template_count; index++)
     order[index] = &value->templates[index];
@@ -454,9 +457,65 @@ static void dump_notebook(const sn_notebook* value) {
   }
 
   free(order);
+  return true;
 }
-/* Read a notebook file, parse it and dump every decoded field to stdout; exits
- * 2 on usage or I/O errors. */
+/* Read a whole input file into an owned buffer. The file is read in chunks
+ * until end of file, so its size is never squeezed through a long. Prints
+ * "path: reason" and returns false on failure, including an empty file. */
+static bool read_input(const char* path, uint8_t** out, size_t* out_size) {
+  FILE* file = fopen(path, "rb");
+
+  if (!file) {
+    perror(path);
+    return false;
+  }
+
+  uint8_t* data = nullptr;
+  size_t size = 0, capacity = 0;
+  const char* problem = nullptr;
+
+  while (!problem) {
+    if (size == capacity) {
+      size_t grown = capacity ? capacity * 2 : 65536;
+      uint8_t* larger = grown > capacity ? realloc(data, grown) : nullptr;
+
+      if (!larger) {
+        problem = "allocation failed";
+        break;
+      }
+
+      data = larger;
+      capacity = grown;
+    }
+
+    size_t got = fread(data + size, 1, capacity - size, file);
+    size += got;
+
+    if (got) continue;
+
+    if (ferror(file))
+      problem = "read failed";
+    else if (!size)
+      problem = "is empty";
+
+    break;
+  }
+
+  if (fclose(file) && !problem) problem = "close failed";
+
+  if (problem) {
+    fprintf(stderr, "%s: %s\n", path, problem);
+    free(data);
+    return false;
+  }
+
+  *out = data;
+  *out_size = size;
+  return true;
+}
+
+/* Read a notebook file, parse it and dump every decoded field to stdout.
+ * Exits 2 on a usage error, 1 on an I/O or parse error and 0 on success. */
 int main(int argc, char** argv) {
 #ifdef _WIN32
   if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 1;
@@ -476,54 +535,27 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  FILE* f = fopen(path, "rb");
+  uint8_t* data = nullptr;
+  size_t size = 0;
 
-  if (!f) return 2;
+  if (!read_input(path, &data, &size)) return 1;
 
-  if (fseek(f, 0, SEEK_END)) {
-    fclose(f);
-    return 2;
-  }
-
-  long length = ftell(f);
-
-  if (length < 0) {
-    fclose(f);
-    return 2;
-  }
-
-  rewind(f);
-  uint8_t* data = malloc((size_t)length + 1);
-
-  if (!data) {
-    fclose(f);
-    return 2;
-  }
-
-  size_t size = fread(data, 1, (size_t)length, f);
-  fclose(f);
-
-  if (size != (size_t)length) {
-    free(data);
-    return 2;
-  }
-
-  sn_notebook* count = NULL;
+  sn_notebook* notebook = NULL;
   sn_error error;
-  sn_status status = sn_parse_notebook(data, size, &count, &error);
+  sn_status status = sn_parse_notebook(data, size, &notebook, &error);
   free(data);
 
   if (status != SN_OK) {
-    fprintf(stderr, "%s\n", error.message);
+    fprintf(stderr, "%s: %s\n", path, error.message);
     return 1;
   }
 
   if (json) putchar('[');
 
-  dump_notebook(count);
+  bool dumped = dump_notebook(notebook);
 
-  if (json) puts("]");
+  if (dumped && json) puts("]");
 
-  sn_notebook_free(count);
-  return fflush(stdout) != 0 || ferror(stdout) ? 2 : 0;
+  sn_notebook_free(notebook);
+  return !dumped || fflush(stdout) != 0 || ferror(stdout) ? 1 : 0;
 }
