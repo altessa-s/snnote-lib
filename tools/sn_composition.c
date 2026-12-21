@@ -9,8 +9,8 @@
 #include <string.h>
 
 /* Fills the optional error with a status and value and returns the status. */
-static sn_status sn_error_set(sn_error* error, sn_status status,
-                              int64_t value) {
+static sn_status composition_error(sn_error* error, sn_status status,
+                                   int64_t value) {
   if (error) *error = (sn_error){.status = status, .value = value};
 
   return status;
@@ -59,13 +59,13 @@ sn_status sn_raster_over(const sn_raster* above, const sn_raster* below,
 
   if (status == SN_OK) status = valid(below, &below_count);
   if (!out) status = SN_ERR_INVALID_ARGUMENT;
-  if (status != SN_OK) return sn_error_set(err, status, 0);
+  if (status != SN_OK) return composition_error(err, status, 0);
   if (above->width != below->width || above->height != below->height)
-    return sn_error_set(err, SN_ERR_MALFORMED, 0);
+    return composition_error(err, SN_ERR_MALFORMED, 0);
 
   sn_raster* result = raster(above->width, above->height, pixel_count);
 
-  if (!result) return sn_error_set(err, SN_ERR_OUT_OF_MEMORY, 0);
+  if (!result) return composition_error(err, SN_ERR_OUT_OF_MEMORY, 0);
 
   uint8_t* gray = (uint8_t*)(result + 1);
   uint8_t* alpha = gray + pixel_count;
@@ -91,7 +91,7 @@ sn_status sn_raster_over(const sn_raster* above, const sn_raster* below,
   }
 
   *out = result;
-  return sn_error_set(err, SN_OK, 0);
+  return composition_error(err, SN_OK, 0);
 }
 /* Blends a raster onto an opaque paper gray, producing a fully opaque raster.
  */
@@ -101,11 +101,11 @@ sn_status sn_raster_flatten(const sn_raster* input, uint8_t paper,
   sn_status status = valid(input, &pixel_count);
 
   if (!out) status = SN_ERR_INVALID_ARGUMENT;
-  if (status != SN_OK) return sn_error_set(err, status, 0);
+  if (status != SN_OK) return composition_error(err, status, 0);
 
   sn_raster* result = raster(input->width, input->height, pixel_count);
 
-  if (!result) return sn_error_set(err, SN_ERR_OUT_OF_MEMORY, 0);
+  if (!result) return composition_error(err, SN_ERR_OUT_OF_MEMORY, 0);
 
   uint8_t* gray = (uint8_t*)(result + 1);
   uint8_t* alpha = gray + pixel_count;
@@ -119,7 +119,7 @@ sn_status sn_raster_flatten(const sn_raster* input, uint8_t paper,
   }
 
   *out = result;
-  return sn_error_set(err, SN_OK, 0);
+  return composition_error(err, SN_OK, 0);
 }
 /* Renders a page by compositing its visible layers from the bottom up over
  * white paper, optionally skipping the background layer. */
@@ -131,17 +131,17 @@ sn_status sn_page_raster(const sn_page* source_page, const sn_palette* palette,
       source_page->size.width > SN_MAX_RASTER_PIXELS ||
       source_page->size.height > SN_MAX_RASTER_PIXELS ||
       (source_page->layer_count && !source_page->layers))
-    return sn_error_set(err, SN_ERR_INVALID_ARGUMENT, 0);
+    return composition_error(err, SN_ERR_INVALID_ARGUMENT, 0);
 
   size_t width = (size_t)source_page->size.width,
          height = (size_t)source_page->size.height, pixel_count;
   sn_status status = dimensions(width, height, &pixel_count);
 
-  if (status != SN_OK) return sn_error_set(err, status, 0);
+  if (status != SN_OK) return composition_error(err, status, 0);
 
   sn_raster* page = raster(width, height, pixel_count);
 
-  if (!page) return sn_error_set(err, SN_ERR_OUT_OF_MEMORY, 0);
+  if (!page) return composition_error(err, SN_ERR_OUT_OF_MEMORY, 0);
 
   memset((uint8_t*)(page + 1), 255, pixel_count);
   memset((uint8_t*)(page + 1) + pixel_count, 0, pixel_count);

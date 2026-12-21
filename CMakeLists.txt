@@ -139,8 +139,8 @@ endif()
 # ---------------------------------------------------------------------------
 
 if(SNNOTE_BUILD_TOOLS)
-    add_executable(sndump tools/sndump.c tests/sn_composition.c)
-    target_include_directories(sndump PRIVATE tests)
+    add_executable(sndump tools/sndump.c tools/sn_composition.c)
+    target_include_directories(sndump PRIVATE tools)
     target_link_libraries(sndump PRIVATE snnote)
     set_target_properties(sndump PROPERTIES C_STANDARD 23 C_STANDARD_REQUIRED ON
                                             C_EXTENSIONS OFF)
@@ -165,8 +165,8 @@ if(SNNOTE_BUILD_TESTS)
     # The tests reach past the public API — a count that wraps and a UTF-8
     # repair are read where the arithmetic is, not through a whole page — so
     # they compile the sources again rather than link the installed contract.
-    add_library(snnote_testing STATIC EXCLUDE_FROM_ALL ${SNNOTE_SOURCES} tests/sn_composition.c)
-    target_include_directories(snnote_testing PUBLIC tests)
+    add_library(snnote_testing STATIC EXCLUDE_FROM_ALL ${SNNOTE_SOURCES} tools/sn_composition.c)
+    target_include_directories(snnote_testing PUBLIC tests tools)
     target_compile_definitions(snnote_testing PUBLIC SNNOTE_TESTING)
     target_include_directories(snnote_testing PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include

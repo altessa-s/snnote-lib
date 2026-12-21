@@ -2,7 +2,8 @@
  * Use of this source code is governed by an MIT-style license that can be
  * found in the LICENSE file. */
 
-/* Regression-only page composition. Not an installed library interface. */
+/* Page composition shared by sndump and the regression tests. Not an
+ * installed library interface. */
 #ifndef SN_COMPOSITION_H
 #define SN_COMPOSITION_H
 #include "snnote/snnote.h"
