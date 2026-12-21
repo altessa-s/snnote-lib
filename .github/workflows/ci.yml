@@ -16,6 +16,7 @@ jobs:
   build:
     name: ${{ matrix.os }} / ${{ matrix.cc }} / ${{ matrix.shared && 'shared' || 'static' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -124,6 +125,7 @@ jobs:
   windows:
     name: windows-latest / clang / ${{ matrix.shared && 'shared' || 'static' }}
     runs-on: windows-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -152,6 +154,7 @@ jobs:
   thread-sanitizer:
     name: Thread sanitizer
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/c23-clang
@@ -169,6 +172,7 @@ jobs:
   sanitizers:
     name: Address and undefined behaviour
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/c23-clang
@@ -192,6 +196,7 @@ jobs:
   fuzz:
     name: Fuzz the parser
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/c23-clang
@@ -224,6 +229,7 @@ jobs:
           if-no-files-found: ignore
   format:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

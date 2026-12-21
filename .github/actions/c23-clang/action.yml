@@ -4,10 +4,11 @@
 
 name: A clang that speaks C23
 description: >
-  Installs a clang new enough for this library on an Ubuntu runner and
-  exports it as CC. The clang the runner ships — 18 on Ubuntu 24.04 — reads
-  `constexpr` as an unknown type name; the keyword arrived in clang 19, and
-  the public allocation ceilings are checked with it in `static_assert`.
+  Installs a clang new enough for these libraries on an Ubuntu runner and
+  exports CC and CXX from the same toolchain. The clang the runner ships,
+  18 on Ubuntu 24.04, reads `constexpr` as an unknown type name and handles
+  other C23 features incompletely; clang 19 supports the `constexpr`, typed
+  enums, nullptr and static_assert the libraries use.
 inputs:
   version:
     description: The major version of LLVM to install.
@@ -24,4 +25,5 @@ runs:
         sudo apt-get update -q
         sudo apt-get install -y -q "clang-$LLVM_VERSION" "libclang-rt-$LLVM_VERSION-dev"
         echo "CC=clang-$LLVM_VERSION" >> "$GITHUB_ENV"
+        echo "CXX=clang++-$LLVM_VERSION" >> "$GITHUB_ENV"
         "clang-$LLVM_VERSION" --version | head -1
