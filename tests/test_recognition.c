@@ -4,6 +4,8 @@
 
 #include "sn_encoded.h"
 
+/* Checks recognition parsing: only Text labels are joined in order, an empty
+ * document stays present and a wrong type is rejected. */
 int main(void) {
   sn_arena arena = {0};
   const sn_recognition* recognition = sn_recognition_read(

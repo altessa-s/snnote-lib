@@ -5,7 +5,9 @@
 #include "sn_internal.h"
 #include "sn_test.h"
 
+/* Number of raster decodes requested and the size of the last request. */
 static size_t calls, last_width, last_height;
+/* Stand-in for sn_bitmap_raster that records the requested size and fails. */
 static sn_status count_raster(const sn_bitmap* source, size_t width,
                               size_t height, const sn_palette* palette,
                               sn_raster** out, sn_error* err) {
@@ -26,6 +28,8 @@ static sn_status count_raster(const sn_bitmap* source, size_t width,
 #include "fuzz_parse.c"
 #undef sn_bitmap_raster
 
+/* Checks that the fuzz traversal decodes an RLE bitmap once per sheet size and
+ * never decodes absent or non-RLE bitmaps. */
 int main(void) {
   sn_bitmap source = {.encoding = SN_ENCODING_RATTA_RLE};
   bitmap(&source, 0);

@@ -3,6 +3,7 @@
  * found in the LICENSE file. */
 #include "sn_test.h"
 #include "snnote/snnote.h"
+/* Checks the size and alignment of every public struct on 64-bit targets. */
 int main(void) {
 #if UINTPTR_MAX == UINT64_MAX
   SN_CHECK(sizeof(sn_string) == 16 && _Alignof(sn_string) == 8,

@@ -5,8 +5,12 @@
 #include "sn_composition.h"
 #include "sn_internal.h"
 #include "sn_test.h"
+/* Fixture files with the page, title, keyword, link and highlight counts each
+ * must parse to. */
 static const struct {
+  /* Fixture path under the fixture directory. */
   const char* name;
+  /* Expected number of pages, titles, keywords, links and highlights. */
   size_t pages, titles, keywords, links, highlights;
 } cases[] = {
     {"samples/epub-n6-20260016.mark", 1, 0, 0, 0, 0},
@@ -56,6 +60,8 @@ static const struct {
     {"supernote-typescript/test-a5x-20220011-old-pen-ids.note", 2, 2, 2, 0, 0},
     {"supernote-typescript/turkish-a6x-20230015-handwriting-erase.note", 1, 0,
      0, 0, 0}};
+/* Parses every corpus fixture, checks its counts, work and decode budgets and
+ * that a repeated parse behaves identically. */
 int main(void) {
   for (size_t fixture = 0; fixture < sizeof cases / sizeof *cases; fixture++) {
     char path[1024];
@@ -63,7 +69,9 @@ int main(void) {
     size_t size = 0;
     uint8_t* data = sn_test_read_file(path, &size);
     SN_CHECK(data != nullptr, "fixture %s", cases[fixture].name);
+
     if (!data) continue;
+
     sn_notebook* notebook = nullptr;
     sn_error e;
     sn_test_work_reset();
@@ -81,12 +89,15 @@ int main(void) {
            comparisons = sn_test_metadata_comparisons;
     size_t decodes = sn_test_decodes();
     void* padding[8];
+
     for (size_t index = 0; index < 8; index++)
       padding[index] = malloc(123 + index * 65537);
+
     for (size_t index = 0; index < 8; index += 2) {
       free(padding[index]);
       padding[index] = nullptr;
     }
+
     sn_test_work_reset();
     sn_notebook* second = nullptr;
     sn_status repeated = sn_parse_notebook(data, size, &second, nullptr);
@@ -95,10 +106,14 @@ int main(void) {
                  decodes == sn_test_decodes() && !sn_test_duplicate_decodes(),
              "fixture heap-layout determinism");
     sn_notebook_free(second);
+
     for (size_t index = 0; index < 8; index++) free(padding[index]);
+
     free(data);
     SN_CHECK(status == SN_OK, "%s: %s", cases[fixture].name, e.message);
+
     if (!notebook) continue;
+
     SN_CHECK(notebook->page_count == cases[fixture].pages &&
                  !notebook->skipped_pages,
              "page count %s", cases[fixture].name);
@@ -107,29 +122,35 @@ int main(void) {
                  notebook->link_count == cases[fixture].links &&
                  notebook->highlight_count == cases[fixture].highlights,
              "annotations %s", cases[fixture].name);
+
     for (size_t i = 0; i < notebook->page_count; i++) {
       const sn_page* page = notebook->pages + i;
       SN_CHECK(!page->skipped_strokes, "whole stroke log %s",
                cases[fixture].name);
+
       for (size_t j = 0; j < page->stroke_count; j++) {
         const sn_stroke* stroke = page->strokes + j;
         SN_CHECK(stroke->has_style, "tail %s", cases[fixture].name);
+
         for (size_t k = 0; k < stroke->point_count; k++)
           SN_CHECK(isfinite(stroke->points[k].position.x) &&
                        isfinite(stroke->points[k].position.y),
                    "finite centreline");
       }
+
       sn_raster* raster = nullptr;
       status = sn_page_raster(page, nullptr, true, &raster, nullptr);
       SN_CHECK(status == SN_OK || status == SN_ERR_IMAGE_ENCODING,
                "raster %s page %lld", cases[fixture].name,
                (long long)page->number);
+
       if (raster) {
         SN_CHECK(raster->width == (size_t)page->size.width &&
                      raster->height == (size_t)page->size.height,
                  "raster sheet");
         sn_raster_free(raster);
       }
+
       for (size_t j = 0; j < page->layer_count; j++)
         if (page->layers[j].bitmap &&
             page->layers[j].bitmap->encoding == SN_ENCODING_RATTA_RLE) {
@@ -142,7 +163,9 @@ int main(void) {
           sn_codes_free(codes);
         }
     }
+
     sn_notebook_free(notebook);
   }
+
   return sn_test_report("corpus");
 }

@@ -14,9 +14,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Count of failed checks in this test binary. */
 static size_t sn_test_failures = 0;
+/* Count of checks run in this test binary. */
 static size_t sn_test_checks = 0;
 
+/* Records one check and prints the failing condition, location and message when
+ * it is false. */
 #define SN_CHECK(condition, ...)                                               \
   do {                                                                         \
     sn_test_checks += 1;                                                       \
@@ -28,6 +32,7 @@ static size_t sn_test_checks = 0;
     }                                                                          \
   } while (0)
 
+/* Checks two size_t values for equality and prints both on failure. */
 #define SN_CHECK_EQ_SIZE(actual, expected, ...)                            \
   do {                                                                     \
     size_t sn_a_ = (actual), sn_e_ = (expected);                           \
@@ -41,6 +46,7 @@ static size_t sn_test_checks = 0;
     }                                                                      \
   } while (0)
 
+/* Checks that a byte range equals a C string and prints both on failure. */
 #define SN_CHECK_EQ_STR(actual, actual_len, expected, ...)              \
   do {                                                                  \
     const char* sn_a_ = (actual);                                       \
@@ -56,11 +62,14 @@ static size_t sn_test_checks = 0;
     }                                                                   \
   } while (0)
 
+/* Prints the suite summary and returns the process exit code: 0 when every
+ * check passed. */
 [[maybe_unused]] static int sn_test_report(const char* suite) {
   if (sn_test_failures == 0) {
     printf("%s: %zu checks, all passed\n", suite, sn_test_checks);
     return 0;
   }
+
   printf("%s: %zu checks, %zu FAILED\n", suite, sn_test_checks,
          sn_test_failures);
   return 1;
@@ -72,36 +81,47 @@ static size_t sn_test_checks = 0;
 [[maybe_unused]] static unsigned char* sn_test_read_file(const char* path,
                                                          size_t* out_size) {
   FILE* file = fopen(path, "rb");
+
   if (file == NULL) return NULL;
+
   if (fseek(file, 0, SEEK_END) != 0) {
     fclose(file);
     return NULL;
   }
+
   long size = ftell(file);
+
   if (size < 0) {
     fclose(file);
     return NULL;
   }
+
   rewind(file);
   unsigned char* bytes = malloc((size_t)size + 1u);
+
   if (bytes == NULL) {
     fclose(file);
     return NULL;
   }
+
   size_t read = fread(bytes, 1, (size_t)size, file);
   fclose(file);
+
   if (read != (size_t)size) {
     free(bytes);
     return NULL;
   }
+
   *out_size = read;
   return bytes;
 }
 
 #ifndef SN_FIXTURE_DIR
+/* Directory that holds the test fixtures, overridable at build time. */
 #define SN_FIXTURE_DIR "tests/fixtures"
 #endif
 
+/* Builds the path of a fixture file under the fixture directory. */
 [[maybe_unused]] static void sn_test_fixture_path(char* out, size_t size,
                                                   const char* name) {
   snprintf(out, size, "%s/%s", SN_FIXTURE_DIR, name);

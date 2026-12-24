@@ -20,6 +20,7 @@ jobs:
   verify:
     name: The tag names the header's version
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.header.outputs.version }}
     steps:
@@ -37,6 +38,7 @@ jobs:
     name: ${{ matrix.name }}
     needs: verify
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: true
       matrix:
@@ -62,7 +64,7 @@ jobs:
         run: |
           "$CC" --version | head -1
           if [ "${{ runner.os }}" = "Windows" ]; then generator="-G Ninja"; else generator=""; fi
-          cmake -S . -B build $generator -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+          cmake -S . -B build $generator -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DSNNOTE_WERROR=ON
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Test
@@ -92,6 +94,7 @@ jobs:
     name: Publish the release
     needs: [verify, package]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8

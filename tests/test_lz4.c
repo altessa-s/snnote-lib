@@ -5,6 +5,8 @@
 #include "sn_internal.h"
 #include "sn_test.h"
 
+/* Checks LZ4 decoding of literals, overlapping matches and malformed sequences.
+ */
 static void lz4(void) {
   sn_arena arena = {0};
   sn_bytes out;
@@ -29,9 +31,11 @@ static void lz4(void) {
            "exact output length");
   SN_CHECK(!sn_lz4(&arena, (sn_bytes){literal, sizeof literal}, 2000, &out),
            "ratio checked");
+
   for (size_t i = 0; i < sizeof overlap; i++)
     SN_CHECK(!sn_lz4(&arena, (sn_bytes){overlap, i}, 9, &out),
              "truncated match %zu", i);
+
   sn_arena_free(&arena);
 }
 
@@ -72,6 +76,7 @@ static void match_sequences_and_length_boundaries(void) {
   sn_arena_free(&arena);
 }
 
+/* Runs the LZ4 tests. */
 int main(void) {
   lz4();
   match_sequences_and_length_boundaries();

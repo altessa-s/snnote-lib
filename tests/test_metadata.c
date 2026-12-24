@@ -5,6 +5,8 @@
 #include "sn_internal.h"
 #include "sn_test.h"
 
+/* Checks metadata tag parsing: incomplete tags are skipped, repeated keys are
+ * iterated in order and invalid UTF-8 is repaired. */
 static void metadata(void) {
   sn_arena arena = {0};
   const char* text =
@@ -26,6 +28,8 @@ static void metadata(void) {
   sn_arena_free(&arena);
 }
 
+/* Checks fixed-field metadata views: whitespace trimming, first duplicate wins,
+ * invalid numbers and projection reuse. */
 static void fixed_fields(void) {
   sn_arena arena = {0};
   const char* text =
@@ -51,20 +55,25 @@ static void fixed_fields(void) {
   sn_arena_free(&arena);
 }
 
+/* Checks that every Unicode white-space code point is trimmed and that line
+ * breaks are handled separately. */
 static void unicode_whitespace(void) {
   const uint32_t whites[] = {9,      32,     0xa0,   0x1680, 0x2000,
                              0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
                              0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
                              0x200b, 0x202f, 0x205f, 0x3000};
   const uint32_t lines[] = {10, 11, 12, 13, 0x85, 0x2028, 0x2029};
+
   for (size_t group = 0; group < 2; group++) {
     const uint32_t* members = group ? lines : whites;
     size_t count =
         group ? sizeof lines / sizeof *lines : sizeof whites / sizeof *whites;
+
     for (size_t index = 0; index < count; index++) {
       uint32_t c = members[index];
       char bytes[9];
       size_t length = 0;
+
       if (c < 128)
         bytes[length++] = (char)c;
       else if (c < 2048) {
@@ -75,6 +84,7 @@ static void unicode_whitespace(void) {
         bytes[length++] = (char)(0x80 | ((c >> 6) & 63));
         bytes[length++] = (char)(0x80 | (c & 63));
       }
+
       bytes[length] = 'x';
       memcpy(bytes + length + 1, bytes, length);
       sn_string text = {bytes, length * 2 + 1};
@@ -88,6 +98,7 @@ static void unicode_whitespace(void) {
   }
 }
 
+/* Runs the metadata tests. */
 int main(void) {
   unicode_whitespace();
   metadata();

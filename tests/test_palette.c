@@ -5,6 +5,8 @@
 #include "sn_internal.h"
 #include "sn_test.h"
 
+/* Checks the legacy and current palettes and the palette chosen for each format
+ * version. */
 static void palettes(void) {
   sn_palette old = sn_palette_legacy(), current = sn_palette_current();
   SN_CHECK(old.inks[0].alpha == 0 && old.inks[0x63].gray == 157,
@@ -16,6 +18,7 @@ static void palettes(void) {
            "legacy version");
   SN_CHECK(sn_palette_for_format(20230015).inks[0].alpha == 255,
            "current version");
+
   for (size_t i = 0; i < 256; i++)
     SN_CHECK(current.inks[i].alpha == (i == 0x62 ? 0 : 255), "coverage %zu", i);
 }
@@ -26,6 +29,7 @@ static void derived_color_and_title_values(void) {
                              158, 201, 202, 254, 255, 42};
   const uint8_t grays[] = {0,   0,   157, 157, 201, 201, 157,
                            157, 201, 201, 254, 255, 42};
+
   for (size_t index = 0; index < sizeof colors / sizeof *colors; index++) {
     uint8_t gray = 0;
     SN_CHECK(sn_ink_color_gray(colors[index], &gray) && gray == grays[index],
@@ -36,6 +40,7 @@ static void derived_color_and_title_values(void) {
     SN_CHECK(sn_ink_color_is_marker(colors[index]) == marker,
              "marker color %zu", index);
   }
+
   uint8_t gray = 123;
   SN_CHECK(!sn_ink_color_gray(256, &gray) && gray == 123,
            "unknown color leaves output alone");
@@ -48,6 +53,7 @@ static void derived_color_and_title_values(void) {
       "hatched title predicate");
 }
 
+/* Runs the palette tests. */
 int main(void) {
   palettes();
   derived_color_and_title_values();

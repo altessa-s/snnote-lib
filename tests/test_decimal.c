@@ -29,6 +29,7 @@ static void decimal_values_are_locale_independent(void) {
                {"9999999999999997952e22", 9999999999999997952e22},
                {"1e400", INFINITY},
                {"-1e-400", -0.0}};
+
   for (size_t index = 0; index < sizeof cases / sizeof *cases; index++) {
     double value = 42;
     SN_CHECK(
@@ -39,8 +40,10 @@ static void decimal_values_are_locale_independent(void) {
                  signbit(value) == signbit(cases[index].value),
              "nearest binary64 value %zu", index);
   }
+
   const char* invalid[] = {"1,25", " 1",  "1e",       ".",     "1x",
                            "nan",  "inf", "infinity", "0x1p2", ""};
+
   for (size_t index = 0; index < sizeof invalid / sizeof *invalid; index++) {
     double value = 42;
     SN_CHECK(!sn_double((sn_string){invalid[index], strlen(invalid[index])},
@@ -50,8 +53,11 @@ static void decimal_values_are_locale_independent(void) {
   }
 }
 
+/* Checks that the fast decimal parser matches the exact fallback bit for bit on
+ * a million generated values. */
 static void generated_values(void) {
   uint64_t state = 1;
+
   for (size_t index = 0; index < 1000000; index++) {
     state = state * UINT64_C(6364136223846793005) + 1;
     uint64_t coefficient =
@@ -70,9 +76,12 @@ static void generated_values(void) {
   }
 }
 
+/* Checks the decimal parser against strtod on a million generated values with
+ * large exponents. */
 static void slow_values(void) {
   setlocale(LC_NUMERIC, "C");
   uint64_t state = 7;
+
   for (size_t index = 0; index < 1000000; index++) {
     state = state * UINT64_C(6364136223846793005) + 1;
     int exponent =
@@ -88,8 +97,10 @@ static void slow_values(void) {
     SN_CHECK(sn_test_decimal_operations() <= 57, "bounded normalization %s",
              text);
   }
+
   const char* extremes[] = {"1e-300", "1e-324", "1e308", "1e-1000000",
                             "1e1000000"};
+
   for (size_t index = 0; index < sizeof extremes / sizeof *extremes; index++) {
     double value;
     sn_test_decimal_reset();
@@ -100,10 +111,14 @@ static void slow_values(void) {
   }
 }
 
+/* Checks that tokens with millions of digits and huge exponents are handled
+ * exactly without saturating early. */
 static void huge_tokens(void) {
   char* text = malloc(2000100);
   SN_CHECK(text != nullptr, "huge token storage");
+
   if (!text) return;
+
   text[0] = '1';
   memset(text + 1, '0', 1000800);
   strcpy(text + 1000801, "e-1000800");
@@ -118,19 +133,24 @@ static void huge_tokens(void) {
   const char* extremes[] = {"1e999999999999999999999999",
                             "-1e-999999999999999999999999",
                             "0e999999999999999999999999"};
+
   for (size_t i = 0; i < 3; i++) {
     SN_CHECK(sn_double((sn_string){extremes[i], strlen(extremes[i])}, &value) &&
                  (i == 0 ? isinf(value) : value == 0),
              "huge explicit exponent");
   }
+
   free(text);
 }
 
+/* Runs the decimal tests, then checks that a non-default rounding mode uses the
+ * exact fallback. */
 int main(void) {
   huge_tokens();
   generated_values();
   slow_values();
   int original_rounding = fegetround();
+
   if (fesetround(FE_DOWNWARD) == 0) {
     double fast, slow;
     sn_string text = {"0.1", 3};
@@ -138,6 +158,7 @@ int main(void) {
                  !memcmp(&fast, &slow, sizeof fast),
              "nondefault rounding uses exact fallback");
     const char* overflow[] = {"1.7976931348623159e308", "-1.8e308", "2e308"};
+
     for (size_t i = 0; i < sizeof overflow / sizeof *overflow; i++) {
       double value;
       SN_CHECK(
@@ -145,12 +166,15 @@ int main(void) {
               value == (overflow[i][0] == '-' ? -INFINITY : INFINITY),
           "nearest-even overflow under downward rounding: %s", overflow[i]);
     }
+
     (void)fesetround(original_rounding);
   }
+
   decimal_values_are_locale_independent();
   const char* locales[] = {"de_DE.UTF-8", "fr_FR.UTF-8", "ru_RU.UTF-8",
                            "de_DE"};
   bool exercised = false;
+
   for (size_t index = 0; index < sizeof locales / sizeof *locales; index++) {
     if (setlocale(LC_NUMERIC, locales[index]) &&
         strcmp(localeconv()->decimal_point, ",") == 0) {
@@ -159,6 +183,7 @@ int main(void) {
       break;
     }
   }
+
   printf("comma-decimal locale: %s\n",
          exercised ? "tested" : "unavailable; value table tested");
   setlocale(LC_NUMERIC, "C");

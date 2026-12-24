@@ -4,6 +4,8 @@
 
 #include "sn_encoded.h"
 
+/* Checks highlight parsing: page key ordering, one-based pages, time
+ * conversion, rectangle conversion and rejection of overflowing rectangles. */
 int main(void) {
   sn_arena arena = {0};
   sn_notebook notebook = {0};
@@ -17,6 +19,7 @@ int main(void) {
                notebook.highlights[0].page_number == 1 &&
                notebook.highlights[1].page_number == 3,
            "page keys sort numerically and become one-based");
+
   if (notebook.highlight_count == 2) {
     const sn_highlight* highlight = notebook.highlights + 1;
     SN_CHECK(highlight->has_date && highlight->date == 1.25,
@@ -25,6 +28,7 @@ int main(void) {
                  highlight->rects[0].height == 40,
              "screen corners become extents");
   }
+
   notebook = (sn_notebook){0};
   sn_highlights(&arena,
                 encoded(&arena,
@@ -33,23 +37,27 @@ int main(void) {
                         "\"annotationContent\":\"discard\"}]}"),
                 &notebook);
   SN_CHECK(notebook.highlight_count == 2, "first repeated key array only");
+
   if (notebook.highlight_count == 2) {
     SN_CHECK(sn_equal(notebook.highlights[0].comment, "first"),
              "first numeric tie retains file order");
     SN_CHECK(sn_equal(notebook.highlights[1].comment, "second"),
              "second numeric tie retains file order");
   }
+
   const char* bad[] = {
       "{\"0\":[{\"mupdfRectList\":[{\"x0\":-1e308,\"y0\":0,\"x1\":1e308,\"y1\":"
       "1}]}]}",
       "{\"0\":[{\"rnRectList\":[{\"left\":0,\"top\":-1e308,\"right\":1,"
       "\"bottom\":1e308}]}]}"};
+
   for (size_t i = 0; i < 2; i++) {
     notebook = (sn_notebook){0};
     sn_highlights(&arena, encoded(&arena, bad[i]), &notebook);
     SN_CHECK(notebook.highlight_count == 0,
              "overflowing corner difference rejected");
   }
+
   sn_arena_free(&arena);
   return sn_test_report("highlights");
 }
